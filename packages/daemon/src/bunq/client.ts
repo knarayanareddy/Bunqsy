@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { signRequestBody } from './signing.js';
 import { refreshSessionIfNeeded, type BunqSession } from './auth.js';
+import { storeSession } from './sessionStore.js';
 import {
   MonetaryAccountBankSchema,
   MonetaryAccountListResponseSchema,
@@ -105,7 +106,13 @@ export class BunqClient {
       return getOfflineSeedData<T>(path, schema);
     }
 
-    this.session = await refreshSessionIfNeeded(this.session);
+    const previousSession = this.session;
+    this.session = await refreshSessionIfNeeded(previousSession);
+    if (this.session !== previousSession) {
+      // Persist refreshed credentials so execute.ts and webhook verification
+      // do not keep using the expired session/keypair.
+      storeSession(this.session);
+    }
 
     const baseUrl = getBunqBaseUrl();
     // bunq requires signing on all requests, including GETs — sign empty body

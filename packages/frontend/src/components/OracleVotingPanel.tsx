@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { SimVote, SimVerdict } from '../hooks/useLocalSim.js';
 
 interface Props {
@@ -44,7 +45,7 @@ export function OracleVotingPanel({ votes, verdict, running, onTriggerFraud }: P
             onClick={async () => {
               setFundState('loading');
               try {
-                const res = await fetch('/api/demo/fund-sandbox', { method: 'POST' });
+                const res = await apiFetch('/api/demo/fund-sandbox', { method: 'POST' });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 setFundState('done');
                 setTimeout(() => setFundState('idle'), 5000);

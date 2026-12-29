@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { apiFetch } from '../lib/api.js';
 
 interface DNAData {
   dnaCard: string | null;
@@ -14,7 +15,7 @@ export function DNACard(): React.JSX.Element {
     let cancelled = false;
     async function fetchDNA(): Promise<void> {
       try {
-        const res = await fetch('/api/dna');
+        const res = await apiFetch('/api/dna');
         if (!res.ok) return;
         const json = await res.json() as DNAData;
         if (!cancelled) setData(json);

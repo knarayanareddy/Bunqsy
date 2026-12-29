@@ -1,3 +1,23 @@
+## Quick commands
+
+```bash
+npm ci              # install from the root lockfile
+npm run typecheck   # tsc --noEmit in every workspace
+npm test            # signing round-trip + Vitest
+npm run check       # typecheck + tests + build
+npm run build       # turbo build for daemon, frontend, presentation
+```
+
+Security rules:
+- Keep the daemon on `HOST=127.0.0.1` by default. Set `DAEMON_API_TOKEN` and a matching `VITE_DAEMON_API_TOKEN` before exposing it; only trust `X-Forwarded-For` when `TRUST_PROXY=true` behind a configured proxy.
+- Never execute shell eval on `.env`; parse key/value lines safely.
+- Reject `/api/demo/*` when `BUNQ_ENV=production`; demo tools must never touch production data.
+- Never commit SQLite files (`*.db`, `*-wal`, `*-shm`). The old tracked WAL/SHM files were removed; rotate keys that may have been in them.
+- Validate every execution payload and keep the single write gateway in `src/bunq/execute.ts`.
+- Use `npm run check` before handing off changes.
+
+---
+
 ## 2. Constitutional Rules (`CLAUDE.md` as Law)
 
 These rules are absolute. They cannot be overridden by any prompt during a

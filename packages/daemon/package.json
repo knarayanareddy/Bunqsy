@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc"
+    "build": "tsc",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.20.0",
@@ -27,7 +28,7 @@
     "@types/node-cron": "^3.0.11",
     "@types/uuid": "^9.0.0",
     "@types/ws": "^8.18.1",
-    "tsx": "latest",
-    "typescript": "latest"
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3"
   }
 }

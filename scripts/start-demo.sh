@@ -23,36 +23,42 @@ if [[ ! -f ".env" ]]; then
   exit 1
 fi
 
-# Safely export only KEY=VALUE lines (skip blanks and comments)
-set -o allexport
-# shellcheck disable=SC2046
-eval $(grep -v '^[[:space:]]*#' .env | grep -v '^[[:space:]]*$' | sed 's/[[:space:]]*=[[:space:]]*/=/')
-set +o allexport
+# Safely export KEY=VALUE lines without shell evaluation (no eval/source).
+while IFS= read -r line || [[ -n "$line" ]]; do
+  line="${line%$'\r'}"
+  [[ "$line" =~ ^[[:space:]]*# ]] && continue
+  [[ "$line" =~ ^[[:space:]]*$ ]] && continue
+  if [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+    key="${BASH_REMATCH[1]}"
+    value="${BASH_REMATCH[2]}"
+    if [[ "$value" =~ ^\"(.*)\"$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    elif [[ "$value" =~ ^\'(.*)\'$ ]]; then
+      value="${BASH_REMATCH[1]}"
+    fi
+    export "$key=$value"
+  fi
+done < .env
 
 [[ -z "${BUNQ_API_KEY:-}"      ]] && { echo -e "${RED}❌  BUNQ_API_KEY missing from .env${NC}";      exit 1; }
 [[ -z "${ANTHROPIC_API_KEY:-}" ]] && { echo -e "${RED}❌  ANTHROPIC_API_KEY missing from .env${NC}"; exit 1; }
-[[ -z "${ELEVENLABS_API_KEY:-}"]] && echo -e "${YELLOW}⚠   ELEVENLABS_API_KEY not set — voice disabled${NC}"
+[[ -z "${ELEVENLABS_API_KEY:-}" ]] && echo -e "${YELLOW}⚠   ELEVENLABS_API_KEY not set — voice disabled${NC}"
 echo -e "${GREEN}✓  .env validated${NC}"
 
-# ── 2. Kill stale processes ───────────────────────────────────────────────────
+# ── 2. Check ports (never kill unrelated processes) ───────────────────────────
 DAEMON_PORT="${PORT:-3001}"
 WS="${WS_PORT:-3002}"
 
-_kill_port() {
+_require_free_port() {
   local port="$1"
-  local pids
-  pids=$(lsof -ti tcp:"$port" 2>/dev/null || true)
-  if [[ -n "$pids" ]]; then
-    echo -e "${YELLOW}↺  Freeing port ${port}${NC}"
-    echo "$pids" | xargs kill -9 2>/dev/null || true
-    sleep 0.4
+  if command -v lsof >/dev/null 2>&1 && lsof -ti tcp:"$port" >/dev/null 2>&1; then
+    echo -e "${RED}❌  Port ${port} is already in use. Stop that process or set PORT/WS_PORT in .env.${NC}"
+    exit 1
   fi
 }
 
-_kill_port "$DAEMON_PORT"
-_kill_port "$WS"
-_kill_port 5173
-_kill_port 5174
+_require_free_port "$DAEMON_PORT"
+_require_free_port "$WS"
 
 # ── 3. Start daemon ───────────────────────────────────────────────────────────
 echo ""

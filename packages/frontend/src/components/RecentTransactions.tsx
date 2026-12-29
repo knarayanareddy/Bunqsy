@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { TransactionRow } from '@bunqsy/shared';
 
 function taxCategoryLabel(cat: string): string {
@@ -59,7 +60,7 @@ export function RecentTransactions({ refreshKey = 0 }: Props): React.JSX.Element
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch('/api/transactions?limit=20');
+      const res = await apiFetch('/api/transactions?limit=20');
       if (!res.ok) return;
       const data = await res.json() as TransactionRow[];
       setRows(data);

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { ForecastPoint } from '@bunqsy/shared';
 
 export interface ForecastState {
@@ -19,7 +20,7 @@ export function useForecast(): ForecastState & { refresh: () => void } {
 
     const url = force ? '/api/forecast?refresh=true' : '/api/forecast';
 
-    fetch(url)
+    apiFetch(url)
       .then(r => {
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         return r.json() as Promise<ForecastPoint[]>;

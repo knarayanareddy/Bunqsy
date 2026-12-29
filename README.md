@@ -31,7 +31,7 @@ TypeScript monorepo managed with Turborepo:
 ```
 packages/
   daemon/     — Fastify 5 backend: bunq API, heartbeat, oracle, AI, voice, bookkeeping
-  frontend/   — React 18 + Vite 5 dashboard
+  frontend/   — React 19 + Vite 7 dashboard
   shared/     — Zod schemas and TypeScript types shared across packages
 scripts/      — Validation, seeding, and demo utilities
 ```
@@ -40,9 +40,9 @@ scripts/      — Validation, seeding, and demo utilities
 
 | Layer | Technology |
 |---|---|
-| Backend | Node.js 20+, Fastify 5, TypeScript ESM |
+| Backend | Node.js 22.12+, Fastify 5, TypeScript ESM |
 | Database | SQLite (better-sqlite3, WAL mode), sqlite-vec for embeddings |
-| Frontend | React 18, Vite 5, Recharts |
+| Frontend | React 19, Vite 7, Recharts |
 | bunq API | REST v1, RSA-2048 + SHA-256 request signing |
 | AI | Anthropic Claude (Haiku 4.5 oracle/narration, Sonnet 4.5 receipts/bookkeeping) |
 | Voice | ElevenLabs scribe_v1 (STT), eleven_turbo_v2_5 (TTS) |
@@ -208,7 +208,7 @@ Five tabs: **Dashboard · Insights · Cards · Bookkeeping · Voice**
 | `mock-unzip/` (run `npm run dev` inside) | **Standalone fallback** — UI without daemon (seed data only) | When `better-sqlite3` won’t compile |
 
 ### Prerequisites
-- Node.js 20+
+- Node.js 22.12+ (npm 11)
 - bunq sandbox API key — [bunq.com/en/developer](https://www.bunq.com/en/developer)
 - Anthropic API key
 - ElevenLabs API key (voice features)
@@ -219,8 +219,8 @@ Five tabs: **Dashboard · Insights · Cards · Bookkeeping · Voice**
 ```bash
 # 1. Clone and install
 git clone <repo-url>
-cd KairosFinance
-npm install
+cd Bunqsy
+npm ci
 
 # 2. Configure environment
 cp .env.example .env
@@ -233,7 +233,7 @@ npx tsx scripts/validate-phase-0.ts
 bash scripts/start-demo.sh
 ```
 
-The start script validates `.env`, kills stale processes on ports 3001/5173, starts the daemon, waits for `/api/score` to respond, starts Vite, and opens `http://localhost:5173`.
+The start script parses `.env` without shell evaluation, verifies the daemon ports are free (it never kills other processes), starts the daemon, waits for `/api/score` to respond, and starts Vite. Open the printed dashboard URL (`http://localhost:5173` by default).
 
 ### Manual start
 
@@ -268,7 +268,13 @@ Checks env vars, critical files, SQLite tables, RSA signing round-trip, live dae
 | `ELEVENLABS_API_KEY` | No | — | Required for voice features |
 | `ELEVENLABS_VOICE_ID` | No | Sarah | TTS voice override |
 | `DB_PATH` | No | `./bunqsy.db` | SQLite database path |
+| `HOST` | No | `127.0.0.1` | Daemon bind address; keep loopback unless behind a trusted proxy/firewall |
 | `PORT` | No | `3001` | Daemon HTTP/WS port |
+| `WS_PORT` | No | `3002` | WebSocket port |
+| `DAEMON_API_TOKEN` | No | — | Optional bearer token required on `/api/*` and WebSocket connections when set |
+| `TRUST_PROXY` | No | `false` | Trust `X-Forwarded-For` only behind a configured reverse proxy |
+| `VITE_DAEMON_API_TOKEN` | No | — | Frontend copy of the daemon bearer token (build-time) |
+| `VITE_ALLOWED_HOSTS` | No | — | Extra comma-separated Vite dev Host allowlist entries (tunnel domains) |
 | `HEARTBEAT_INTERVAL_MS` | No | `30000` | Tick interval in ms (30 s, CBS proactivity) |
 | `OLLAMA_URL` | No | `http://localhost:11434` | Ollama for pattern embeddings |
 | `OLLAMA_EMBED_MODEL` | No | `nomic-embed-text` | Ollama embed model |
@@ -329,6 +335,33 @@ Enforced architecturally — cannot be overridden at runtime:
 | `npx tsx scripts/validate-phase-0.ts` | Confirm bunq sandbox session |
 | `npx tsx scripts/reset-demo.ts` | Wipe database for a clean demo |
 | `npx tsx scripts/seed-demo.ts` | Seed realistic transaction history |
+| `npm run typecheck` | Run `tsc --noEmit` in every workspace |
+| `npm test` | Run the signing round-trip test and Vitest unit tests |
+| `npm run check` | Typecheck, tests, and production build |
+| `npm run build` | Build daemon, frontend, and presentation workspaces |
+
+---
+
+## Security notes
+
+- **Local by default.** The daemon binds `HOST=127.0.0.1` unless overridden. CORS does not authenticate requests; set `DAEMON_API_TOKEN` (and matching `VITE_DAEMON_API_TOKEN` for the dashboard) before exposing the API, and put it behind a reverse proxy/firewall if remote access is needed.
+- **Demo routes are development-only.** `/api/demo/*` is rejected when `BUNQ_ENV=production`. Never point demo/seed tooling at a production database.
+- **Execution safety.** Plans are atomically claimed before execution, payloads are validated, and only the single write gateway calls bunq write endpoints. Webhooks fail closed in production and verify raw request bytes.
+- **Exports are sanitized.** CSV cells neutralize formula prefixes and MT940 fields strip control characters.
+- **Rotate committed credentials.** Earlier commits tracked `packages/daemon/kairos.db-wal` and `kairos.db-shm`, which could contain a bunq signing key and session tokens. Those files were removed from tracking, but Git history still contains them: rotate/revoke any bunq API keys, installations, and sessions used with that database. Keys are not encrypted at rest in SQLite; restrict `DB_PATH` permissions to the daemon user.
+
+---
+
+## Testing and CI
+
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run check
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests with SHA-pinned actions and runs `npm ci`, typecheck, tests, and build. Dependabot checks npm and GitHub Actions weekly. A full `npm audit` still flags dependency advisories that require major-version upgrades; use `npm run audit` to review them before upgrading majors.
 
 ---
 

@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { apiFetch } from '../../lib/api.js';
 
 interface Props {
   onClose: () => void;
@@ -17,7 +18,7 @@ export function ExportModal({ onClose }: Props): React.JSX.Element {
   async function download(format: 'csv' | 'mt940'): Promise<void> {
     setDownloading(format);
     try {
-      const res = await fetch(buildUrl(format));
+      const res = await apiFetch(buildUrl(format));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const blob    = await res.blob();
       const url     = URL.createObjectURL(blob);

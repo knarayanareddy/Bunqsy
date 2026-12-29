@@ -1,13 +1,44 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { v4 as uuid } from 'uuid';
 import { getDb } from '../memory/db.js';
-import { isAllowedOrigin, validateWebhookRequest } from '../bunq/webhook.js';
+import { getWebhookClientIp, isAllowedOrigin, parseWebhookEvent, verifyWebhookRequest } from '../bunq/webhook.js';
+import { getLatestServerPublicKey } from '../bunq/sessionStore.js';
+import { getRawBody } from '../lib/rawBody.js';
 import { getInterventionHistory, resolveIntervention } from '../memory/interventions.js';
 import { confirmPlan, executePlan, cancelPlan, createExecutionPlan } from '../bunq/execute.js';
 import { offerPatternPromotion } from '../intervention/pattern-promotion.js';
 import { getAccountSummaries } from '../state.js';
 import type { BunqClient } from '../bunq/client.js';
 import type { ScoreLogRow, OracleVote, InterventionRow, TransactionRow } from '@bunqsy/shared';
+
+/** Clamp the transactions `limit` query param to a finite 1..100 value. */
+export function parseTransactionLimit(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 30;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return 30;
+  return Math.min(100, Math.max(1, Math.trunc(parsed)));
+}
+
+/**
+ * Normalize the confirm action. Missing action defaults to 'block' for
+ * compatibility with existing UI confirm buttons; any other value is rejected.
+ */
+export function normalizeConfirmAction(raw: unknown): 'allow' | 'block' | null {
+  if (raw === undefined || raw === null) return 'block';
+  if (raw === 'allow' || raw === 'block') return raw;
+  return null;
+}
+
+function parseCardId(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+function parseCardEndpoint(raw: unknown): 'card-debit' | 'card-credit' | null {
+  if (raw === undefined) return 'card-debit';
+  return raw === 'card-debit' || raw === 'card-credit' ? raw : null;
+}
 
 // ── Serialisable card summary returned to the frontend ─────────────────────────
 interface CardSummary {
@@ -69,7 +100,10 @@ export async function registerApiRoutes(
       reply: FastifyReply,
     ) => {
       const { planId } = req.params;
-      const action = (req.body as { action?: string } | undefined)?.action ?? 'block';
+      const action = normalizeConfirmAction((req.body as { action?: unknown } | undefined)?.action);
+      if (!action) {
+        return reply.status(400).send({ ok: false, error: "action must be 'allow' or 'block'" });
+      }
 
       try {
         const db = getDb();
@@ -160,7 +194,7 @@ export async function registerApiRoutes(
     '/api/transactions',
     async (req: FastifyRequest<{ Querystring: { limit?: string } }>, reply: FastifyReply) => {
       const db = getDb();
-      const limit = Math.min(parseInt((req.query as { limit?: string }).limit ?? '30', 10), 100);
+      const limit = parseTransactionLimit((req.query as { limit?: string }).limit);
       const rows = db
         .prepare(
           `SELECT t.*, j.category AS je_category
@@ -357,8 +391,8 @@ export async function registerApiRoutes(
 
       return reply.send(summaries);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      return reply.status(503).send({ error: 'Unable to fetch cards from bunq', detail: message });
+      console.error('[api] /api/cards failed:', err instanceof Error ? err.message : String(err));
+      return reply.status(503).send({ error: 'Unable to fetch cards from bunq' });
     }
   });
 
@@ -372,22 +406,30 @@ export async function registerApiRoutes(
       }>,
       reply: FastifyReply,
     ) => {
-      const { cardId } = req.params;
-      const body = req.body as { cardEndpoint?: string; nameOnCard?: string; lastFourDigits?: string } | undefined;
-      const cardEndpoint   = body?.cardEndpoint   ?? 'card-debit';
-      const nameOnCard     = body?.nameOnCard     ?? 'card';
-      const lastFourDigits = body?.lastFourDigits ?? '****';
+      const { cardId: rawCardId } = req.params;
+      const body = req.body as { cardEndpoint?: unknown; nameOnCard?: unknown; lastFourDigits?: unknown } | undefined;
+      const cardId = parseCardId(rawCardId);
+      const cardEndpoint = parseCardEndpoint(body?.cardEndpoint);
+      if (cardId === null || cardEndpoint === null) {
+        return reply.status(400).send({ error: 'Invalid cardId or cardEndpoint' });
+      }
+      const nameOnCard = typeof body?.nameOnCard === 'string' ? body.nameOnCard.slice(0, 80) : 'card';
+      const lastFourDigits = typeof body?.lastFourDigits === 'string' ? body.lastFourDigits.slice(0, 8) : '****';
 
-      const plan = await createExecutionPlan(
-        [{
-          id:          uuid(),
-          type:        'CARD_FREEZE',
-          description: `Freeze ${nameOnCard} (…${lastFourDigits})`,
-          payload:     { cardId: parseInt(cardId, 10), cardEndpoint },
-        }],
-        `Freezing your ${nameOnCard} card ending in ${lastFourDigits}. All new transactions will be blocked until you unfreeze it. This action can be reversed at any time.`,
-      );
-      return reply.send({ planId: plan.id, narratedText: plan.narratedText });
+      try {
+        const plan = await createExecutionPlan(
+          [{
+            id:          uuid(),
+            type:        'CARD_FREEZE',
+            description: `Freeze ${nameOnCard} (…${lastFourDigits})`,
+            payload:     { cardId, cardEndpoint },
+          }],
+          `Freezing your ${nameOnCard} card ending in ${lastFourDigits}. All new transactions will be blocked until you unfreeze it. This action can be reversed at any time.`,
+        );
+        return reply.send({ planId: plan.id, narratedText: plan.narratedText });
+      } catch (err: unknown) {
+        return reply.status(400).send({ error: err instanceof Error ? err.message : 'Invalid plan' });
+      }
     },
   );
 
@@ -401,22 +443,30 @@ export async function registerApiRoutes(
       }>,
       reply: FastifyReply,
     ) => {
-      const { cardId } = req.params;
-      const body = req.body as { cardEndpoint?: string; nameOnCard?: string; lastFourDigits?: string } | undefined;
-      const cardEndpoint   = body?.cardEndpoint   ?? 'card-debit';
-      const nameOnCard     = body?.nameOnCard     ?? 'card';
-      const lastFourDigits = body?.lastFourDigits ?? '****';
+      const { cardId: rawCardId } = req.params;
+      const body = req.body as { cardEndpoint?: unknown; nameOnCard?: unknown; lastFourDigits?: unknown } | undefined;
+      const cardId = parseCardId(rawCardId);
+      const cardEndpoint = parseCardEndpoint(body?.cardEndpoint);
+      if (cardId === null || cardEndpoint === null) {
+        return reply.status(400).send({ error: 'Invalid cardId or cardEndpoint' });
+      }
+      const nameOnCard = typeof body?.nameOnCard === 'string' ? body.nameOnCard.slice(0, 80) : 'card';
+      const lastFourDigits = typeof body?.lastFourDigits === 'string' ? body.lastFourDigits.slice(0, 8) : '****';
 
-      const plan = await createExecutionPlan(
-        [{
-          id:          uuid(),
-          type:        'CARD_UNFREEZE',
-          description: `Unfreeze ${nameOnCard} (…${lastFourDigits})`,
-          payload:     { cardId: parseInt(cardId, 10), cardEndpoint },
-        }],
-        `Reactivating your ${nameOnCard} card ending in ${lastFourDigits}. The card will accept transactions again immediately after confirmation.`,
-      );
-      return reply.send({ planId: plan.id, narratedText: plan.narratedText });
+      try {
+        const plan = await createExecutionPlan(
+          [{
+            id:          uuid(),
+            type:        'CARD_UNFREEZE',
+            description: `Unfreeze ${nameOnCard} (…${lastFourDigits})`,
+            payload:     { cardId, cardEndpoint },
+          }],
+          `Reactivating your ${nameOnCard} card ending in ${lastFourDigits}. The card will accept transactions again immediately after confirmation.`,
+        );
+        return reply.send({ planId: plan.id, narratedText: plan.narratedText });
+      } catch (err: unknown) {
+        return reply.status(400).send({ error: err instanceof Error ? err.message : 'Invalid plan' });
+      }
     },
   );
 
@@ -479,45 +529,46 @@ export async function registerApiRoutes(
 
   // ── POST /api/webhook — bunq event webhook ─────────────────────────────────
   fastify.post('/api/webhook', async (req: FastifyRequest, reply: FastifyReply) => {
-    const remoteIp =
-      (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim()
-      ?? req.socket.remoteAddress
-      ?? '';
+    const remoteIp = getWebhookClientIp(
+      req.headers,
+      req.socket.remoteAddress,
+      process.env['TRUST_PROXY'] === 'true',
+    );
 
     if (!isAllowedOrigin(remoteIp)) {
       return reply.status(403).send({ error: 'Forbidden — IP not in bunq CIDR range' });
     }
 
-    // Webhook signature verification — PSD2 compliance (always enforced in production,
-    // warn-only in sandbox where header may be absent on simulated calls)
+    // Verify the signature over the exact raw bytes bunq signed. Production
+    // fails closed when the server key, signature, or verification is missing.
+    const rawBody = getRawBody(req) ?? JSON.stringify(req.body ?? {});
+    const verification = verifyWebhookRequest({
+      rawBody,
+      headers: req.headers,
+      serverPublicKey: getLatestServerPublicKey(),
+      env: process.env.BUNQ_ENV,
+    });
+    if (!verification.ok) {
+      console.warn(`[webhook] Rejected: ${verification.error}`);
+      return reply.status(verification.status).send({ error: verification.error });
+    }
+    if (verification.warning) console.warn(`[webhook] ${verification.warning}`);
+
+    // Validate the bunq notification payload shape before acting on it.
+    let event: ReturnType<typeof parseWebhookEvent>;
     try {
-      const sessionRow = getDb().prepare('SELECT server_public_key FROM sessions ORDER BY created_at DESC LIMIT 1').get() as { server_public_key: string } | undefined;
-      if (sessionRow?.server_public_key) {
-        const rawBody = JSON.stringify(req.body ?? {});
-        const headers = req.headers as Record<string, string>;
-        const hasSig = Boolean(headers['x-bunq-client-signature'] || headers['x-bunq-client-signature'.toLowerCase()]);
-        if (hasSig) {
-          const session = { serverPublicKey: sessionRow.server_public_key } as import('../bunq/auth.js').BunqSession;
-          const valid = validateWebhookRequest(rawBody, headers, session);
-          if (!valid) {
-            if (process.env.BUNQ_ENV === 'production') {
-              return reply.status(401).send({ error: 'Invalid webhook signature' });
-            }
-            console.warn('[webhook] Signature invalid in sandbox — allowing (set BUNQ_ENV=production to enforce)');
-          }
-        } else if (process.env.BUNQ_ENV === 'production') {
-          return reply.status(401).send({ error: 'Missing webhook signature' });
-        }
-      }
-    } catch (e) {
-      console.warn('[webhook] Signature check error (non-fatal):', (e as Error).message);
+      event = parseWebhookEvent(rawBody);
+    } catch (err: unknown) {
+      console.warn('[webhook] Malformed payload:', err instanceof Error ? err.message : String(err));
+      return reply.status(400).send({ error: 'Malformed webhook payload' });
     }
 
-    // Parse the bunq notification payload
-    // Shape: { NotificationUrl: { category, event_type, object } }
-    const body = req.body as { NotificationUrl?: { category?: string; event_type?: string } } | undefined;
-    const category  = body?.NotificationUrl?.category ?? 'UNKNOWN';
-    const eventType = body?.NotificationUrl?.event_type ?? 'UNKNOWN';
+    const notification = event.NotificationUrl as {
+      category?: string;
+      event_type?: string;
+    };
+    const category  = notification.category ?? 'UNKNOWN';
+    const eventType = notification.event_type ?? 'UNKNOWN';
 
     console.log(`[webhook] Received: category=${category} event=${eventType}`);
 

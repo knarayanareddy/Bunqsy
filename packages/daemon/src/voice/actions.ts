@@ -41,7 +41,9 @@ export async function handleTriggerDream(
     };
   }
 
-  void triggerDream(db, wsEmit, 'manual');
+  void triggerDream(db, wsEmit, 'manual').catch((err: unknown) => {
+    console.warn('[voice] Dream trigger failed:', err instanceof Error ? err.message : String(err));
+  });
   return {
     spokenResponse:
       'Dream mode activated. I am now analysing your spending patterns and financial behaviours from the past 30 days. ' +
@@ -61,7 +63,7 @@ export async function handleFundSandbox(
   }
 
   const sessionRow = db
-    .prepare(`SELECT user_id FROM sessions ORDER BY created_at DESC LIMIT 1`)
+    .prepare(`SELECT user_id FROM sessions ORDER BY created_at DESC, id DESC LIMIT 1`)
     .get() as { user_id: number } | undefined;
 
   if (!sessionRow) {
@@ -101,6 +103,9 @@ export function handleSimulateFraud(
   activeAID: number,
   triggerTick: (() => Promise<void>) | undefined,
 ): ActionResult {
+  if (process.env['BUNQ_ENV'] === 'production') {
+    return { spokenResponse: 'Fraud simulation is only available in the sandbox environment.' };
+  }
   const txTime = new Date();
   txTime.setHours(2, 14, 0, 0);
 
@@ -125,8 +130,10 @@ export function handleSimulateSalary(
   activeAID: number,
   triggerTick: (() => Promise<void>) | undefined,
 ): ActionResult {
-  db.prepare(
-    `INSERT INTO transactions
+  if (process.env['BUNQ_ENV'] === 'production') {
+    return { spokenResponse: 'Salary simulation is only available in the sandbox environment.' };
+  }
+  db.prepare(`INSERT INTO transactions
        (id, bunq_account_id, amount, currency, counterparty_name, description, category, created_at, synced_at)
      VALUES (?, ?, 3500.00, 'EUR', 'Werkgever Nederland BV', 'SALARISBETALING simulation', 'income', datetime('now'), datetime('now'))`,
   ).run(uuid(), activeAID);

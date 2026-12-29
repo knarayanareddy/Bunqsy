@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { ReceiptResult, ReceiptData, LineItem } from '@bunqsy/shared';
 
 type LogState = 'idle' | 'loading' | 'done' | 'error';
@@ -41,7 +42,7 @@ export function ReceiptScanner({ onResult, onExpenseLogged }: Props): React.JSX.
       const formData = new FormData();
       formData.append('image', compressed);
 
-      const res = await fetch('/api/receipt', { method: 'POST', body: formData });
+      const res = await apiFetch('/api/receipt', { method: 'POST', body: formData });
       const data = await res.json() as unknown;
 
       if (!res.ok) {
@@ -194,7 +195,7 @@ function ReceiptBreakdown({
   async function handleLogExpense(): Promise<void> {
     setLogState('loading');
     try {
-      const res = await fetch(`/api/receipt/${receiptId}/log-expense`, { method: 'POST' });
+      const res = await apiFetch(`/api/receipt/${receiptId}/log-expense`, { method: 'POST' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       setLogState('done');
       onExpenseLogged?.();

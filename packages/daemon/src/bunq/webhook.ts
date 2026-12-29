@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from 'http';
 import { verifyWebhookSignature, signRequestBody } from './signing.js';
 import { type BunqSession } from './auth.js';
 import { type BunqClient } from './client.js';
@@ -7,17 +8,30 @@ import { BunqWebhookEventSchema, type BunqWebhookEvent } from '@bunqsy/shared';
 
 const PRODUCTION_CIDR = '185.40.108.0/22';
 
-function ipToUint32(ip: string): number {
-  const parts = ip.split('.');
-  return parts.reduce((acc, octet) => (acc * 256 + parseInt(octet, 10)), 0) >>> 0;
+function ipToUint32(ip: string): number | null {
+  const normalized = ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+  const parts = normalized.split('.');
+  if (parts.length !== 4) return null;
+  let value = 0;
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) return null;
+    value = value * 256 + octet;
+  }
+  return value >>> 0;
 }
 
 function isInCidr(ip: string, cidr: string): boolean {
   const slashIdx = cidr.indexOf('/');
   const network = cidr.slice(0, slashIdx);
   const prefixLen = parseInt(cidr.slice(slashIdx + 1), 10);
+  if (!Number.isInteger(prefixLen) || prefixLen < 0 || prefixLen > 32) return false;
+  const ipNum = ipToUint32(ip);
+  const netNum = ipToUint32(network);
+  if (ipNum === null || netNum === null) return false;
   const mask = prefixLen === 0 ? 0 : (~0 << (32 - prefixLen)) >>> 0;
-  return (ipToUint32(ip) & mask) === (ipToUint32(network) & mask);
+  return (ipNum & mask) === (netNum & mask);
 }
 
 /**
@@ -26,10 +40,67 @@ function isInCidr(ip: string, cidr: string): boolean {
  * Production: enforces bunq's published CIDR 185.40.108.0/22.
  */
 export function isAllowedOrigin(remoteIp: string): boolean {
-  if (process.env.BUNQ_ENV === 'sandbox') {
+  if (process.env.BUNQ_ENV !== 'production') {
     return true;
   }
   return isInCidr(remoteIp, PRODUCTION_CIDR);
+}
+
+/** Resolve the client IP, trusting X-Forwarded-For only when TRUST_PROXY=true. */
+export function getWebhookClientIp(
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>,
+  remoteAddress: string | undefined,
+  trustProxy: boolean,
+): string {
+  if (trustProxy) {
+    const raw = headers['x-forwarded-for'];
+    const first = Array.isArray(raw) ? raw[0] : raw;
+    const candidate = first?.split(',')[0]?.trim();
+    if (candidate) return candidate;
+  }
+  return remoteAddress ?? '';
+}
+
+function getHeaderValue(
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>,
+  name: string,
+): string | undefined {
+  const raw = headers[name.toLowerCase() as keyof typeof headers] as string | string[] | undefined;
+  if (Array.isArray(raw)) return raw[0];
+  return typeof raw === 'string' ? raw : undefined;
+}
+
+/**
+ * Fail-closed webhook signature policy.
+ * Production requires a server key and a valid signature. Sandbox allows
+ * simulated calls without a signature, but rejects explicitly invalid ones
+ * when a key exists (and warns instead of silently passing).
+ */
+export function verifyWebhookRequest(input: {
+  rawBody: string;
+  headers: IncomingHttpHeaders | Record<string, string | string[] | undefined>;
+  serverPublicKey?: string;
+  env?: string;
+}): { ok: true; warning?: string } | { ok: false; status: number; error: string } {
+  const env = input.env ?? process.env.BUNQ_ENV;
+  const isProduction = env === 'production';
+  if (!input.serverPublicKey) {
+    if (isProduction) {
+      return { ok: false, status: 401, error: 'Missing server public key for webhook verification' };
+    }
+    return { ok: true, warning: 'Webhook server public key unavailable in sandbox — signature skipped' };
+  }
+  const signature = getHeaderValue(input.headers, 'x-bunq-client-signature');
+  if (!signature) {
+    if (isProduction) return { ok: false, status: 401, error: 'Missing webhook signature' };
+    return { ok: true, warning: 'Webhook signature missing in sandbox' };
+  }
+  const valid = verifyWebhookSignature(input.rawBody, signature, input.serverPublicKey);
+  if (!valid) {
+    if (isProduction) return { ok: false, status: 401, error: 'Invalid webhook signature' };
+    return { ok: false, status: 401, error: 'Invalid webhook signature' };
+  }
+  return { ok: true };
 }
 
 // ─── Signature validation ─────────────────────────────────────────────────────

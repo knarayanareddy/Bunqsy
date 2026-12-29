@@ -1,4 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
+import { apiFetch } from '../lib/api.js';
 
 type OrbState = 'idle' | 'recording' | 'processing' | 'speaking' | 'plan_ready' | 'error';
 
@@ -48,7 +49,7 @@ export function unlockAudio(): void {
 
 export async function speakText(text: string): Promise<void> {
   try {
-    const res = await fetch('/api/voice/speak', {
+    const res = await apiFetch('/api/voice/speak', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text }),
@@ -147,20 +148,45 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
   const stopSilenceRef    = useRef<(() => void) | null>(null);
   const convActiveRef     = useRef(false); // stable ref for async closures
   const stoppedRef        = useRef(false); // prevent double-stop
+  const mountedRef        = useRef(true);
+  const timersRef         = useRef<number[]>([]);
+  const schedule = useCallback((fn: () => void, ms: number): void => {
+    const id = window.setTimeout(() => {
+      timersRef.current = timersRef.current.filter(t => t !== id);
+      if (mountedRef.current) fn();
+    }, ms);
+    timersRef.current.push(id);
+  }, []);
 
   // Keep ref in sync
   useEffect(() => { convActiveRef.current = convActive; }, [convActive]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      streamRef.current?.getTracks().forEach(t => t.stop());
+      mountedRef.current = false;
+      timersRef.current.forEach(id => window.clearTimeout(id));
+      timersRef.current = [];
       stopSilenceRef.current?.();
+      stopSilenceRef.current = null;
+      const recorder = mediaRecorderRef.current;
+      if (recorder) {
+        recorder.onstop = null;
+        recorder.ondataavailable = null;
+        if (recorder.state !== 'inactive') {
+          try { recorder.stop(); } catch { /* already stopped */ }
+        }
+        mediaRecorderRef.current = null;
+      }
+      streamRef.current?.getTracks().forEach(t => t.stop());
+      streamRef.current = null;
     };
   }, []);
 
   // ── Core recording logic ──────────────────────────────────────────────────
 
   const processAudio = useCallback(async (blob: Blob, mimeType: string): Promise<void> => {
+    if (!mountedRef.current) return;
     if (blob.size < 4000) {
       if (convActiveRef.current) {
         setOrbState('recording');
@@ -168,7 +194,7 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
       } else {
         setErrorMsg('Too short — try again');
         setOrbState('error');
-        setTimeout(() => setOrbState('idle'), 2000);
+        schedule(() => setOrbState('idle'), 2000);
       }
       return;
     }
@@ -183,8 +209,9 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
       if (activeIntervention?.id)     formData.append('activeInterventionId',     activeIntervention.id);
       if (activeIntervention?.planId) formData.append('activeInterventionPlanId', activeIntervention.planId);
 
-      const res  = await fetch('/api/voice', { method: 'POST', body: formData });
+      const res  = await apiFetch('/api/voice', { method: 'POST', body: formData });
       const data = await res.json() as unknown;
+      if (!mountedRef.current) return;
 
       if (!res.ok) throw new Error((data as { error?: string }).error ?? `HTTP ${res.status}`);
 
@@ -200,11 +227,12 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
         ]);
         setOrbState('speaking');
         await speakText(result.narratedText);
+        if (!mountedRef.current) return;
         setOrbState('plan_ready');
         // In conversation mode: auto-listen so user can say "yes" or "no"
         if (convActiveRef.current) {
           await new Promise(r => setTimeout(r, 350));
-          if (convActiveRef.current) void startRecordingInner();
+          if (convActiveRef.current && mountedRef.current) void startRecordingInner();
         }
       } else {
         if (result.kind === 'confirmed' || result.kind === 'denied') setPendingPlanId(null);
@@ -218,11 +246,12 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
 
         setOrbState('speaking');
         await speakText(result.spokenResponse);
+        if (!mountedRef.current) return;
 
         // In conversation mode: automatically listen for next turn
         if (convActiveRef.current) {
           await new Promise(r => setTimeout(r, 400));
-          if (convActiveRef.current) {
+          if (convActiveRef.current && mountedRef.current) {
             void startRecordingInner();
           }
         } else {
@@ -230,13 +259,14 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
         }
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Voice command failed';
       setErrorMsg(msg);
       setOrbState('error');
-      setTimeout(() => setOrbState('idle'), 3000);
+      schedule(() => setOrbState('idle'), 3000);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingPlanId, activeIntervention, onActionTriggered]);
+  }, [pendingPlanId, activeIntervention, onActionTriggered, schedule]);
 
   const processAudioRef = useRef(processAudio);
   useEffect(() => { processAudioRef.current = processAudio; }, [processAudio]);
@@ -256,21 +286,30 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
 
   async function startRecordingInner(): Promise<void> {
     stoppedRef.current = false;
+    let stream: MediaStream | null = null;
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mountedRef.current) {
+        stream.getTracks().forEach(t => t.stop());
+        return;
+      }
+      const activeStream = stream;
+      streamRef.current = activeStream;
       chunksRef.current = [];
 
       const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4';
 
-      const recorder = new MediaRecorder(stream, { mimeType });
+      const recorder = new MediaRecorder(activeStream, { mimeType });
       mediaRecorderRef.current = recorder;
 
       recorder.ondataavailable = (e) => { if (e.data.size > 0) chunksRef.current.push(e.data); };
       recorder.onstop = () => {
-        stream.getTracks().forEach(t => t.stop());
+        activeStream.getTracks().forEach(t => t.stop());
+        if (streamRef.current === activeStream) streamRef.current = null;
+        if (mediaRecorderRef.current === recorder) mediaRecorderRef.current = null;
+        if (!mountedRef.current) return;
         const blob = new Blob(chunksRef.current, { type: mimeType });
         void processAudioRef.current(blob, mimeType);
       };
@@ -280,15 +319,21 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
 
       // Silence detection only in conversation mode
       if (convActiveRef.current) {
-        stopSilenceRef.current = createSilenceDetector(stream, () => {
+        stopSilenceRef.current = createSilenceDetector(activeStream, () => {
           stopRecordingRef.current();
         });
       }
     } catch {
+      stream?.getTracks().forEach(t => t.stop());
+      if (streamRef.current === stream) streamRef.current = null;
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'inactive') {
+        mediaRecorderRef.current = null;
+      }
+      if (!mountedRef.current) return;
       setErrorMsg('Microphone access denied');
       setOrbState('error');
       setConvActive(false);
-      setTimeout(() => setOrbState('idle'), 2000);
+      schedule(() => setOrbState('idle'), 2000);
     }
   }
 
@@ -344,7 +389,7 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
     if (!plan) return;
     setConfirmingPlan(true);
     try {
-      const res = await fetch(`/api/confirm/${plan.planId}`, { method: 'POST' });
+      const res = await apiFetch(`/api/confirm/${plan.planId}`, { method: 'POST' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       onPlanConfirmed?.(plan.planId);
       setPlan(null);
@@ -359,9 +404,10 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
         setOrbState('idle');
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : 'Confirm failed');
       setOrbState('error');
-      setTimeout(() => { setPlan(null); setPendingPlanId(null); setOrbState('idle'); }, 2500);
+      schedule(() => { setPlan(null); setPendingPlanId(null); setOrbState('idle'); }, 2500);
     } finally {
       setConfirmingPlan(false);
     }
@@ -371,10 +417,9 @@ export function VoiceOrb({ onPlanConfirmed, activeIntervention, onActionTriggere
     setPlan(null);
     setPendingPlanId(null);
     if (convActiveRef.current) {
-      void (async () => {
-        await new Promise(r => setTimeout(r, 300));
-        void startRecordingInner();
-      })();
+      schedule(() => {
+        if (convActiveRef.current && mountedRef.current) void startRecordingInner();
+      }, 300);
     } else {
       setOrbState('idle');
     }
