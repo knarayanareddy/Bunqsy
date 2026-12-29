@@ -11,7 +11,7 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.20.0",
     "@bunqsy/shared": "*",
-    "@fastify/cors": "^11.3.0",
+    "@fastify/cors": "^11.4.3",
     "@fastify/multipart": "^10.0.0",
     "@fastify/websocket": "^11.2.0",
     "better-sqlite3": "^11.5.0",
