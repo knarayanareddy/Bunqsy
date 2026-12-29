@@ -18,7 +18,7 @@
     "packages/*"
   ],
   "devDependencies": {
-    "dotenv": "^17.4.2",
+    "dotenv": "^18.0.10",
     "tsx": "^4.23.16",
     "turbo": "^2.11.18",
     "typescript": "^5.9.3",
