@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../../lib/api.js';
 import {
   BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell,
 } from 'recharts';
@@ -34,7 +35,7 @@ export function ProfitAndLoss(): React.JSX.Element {
   useEffect(() => {
     void (async () => {
       try {
-        const res = await fetch(`/api/bookkeeping/pl?start=${year}-01-01&end=${year}-12-31`);
+        const res = await apiFetch(`/api/bookkeeping/pl?start=${year}-01-01&end=${year}-12-31`);
         if (res.ok) setPl(await res.json() as PLReport);
       } catch { /* daemon offline */ }
       setLoading(false);

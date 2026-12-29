@@ -9,11 +9,32 @@ import type { ReceiptResult } from '@bunqsy/shared';
 const ALLOWED_MIME = new Set([
   'image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif',
 ]);
+const MAX_RECEIPT_BYTES = 8 * 1024 * 1024;
+
+/** Check the file signature matches an allowed image MIME type. */
+export function hasValidImageMagic(bytes: Buffer, mime: string): boolean {
+  if (mime === 'image/jpeg' || mime === 'image/jpg') {
+    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mime === 'image/png') {
+    return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  if (mime === 'image/gif') {
+    const head = bytes.subarray(0, 6).toString('ascii');
+    return head === 'GIF87a' || head === 'GIF89a';
+  }
+  if (mime === 'image/webp') {
+    return bytes.length >= 12
+      && bytes.subarray(0, 4).toString('ascii') === 'RIFF'
+      && bytes.subarray(8, 12).toString('ascii') === 'WEBP';
+  }
+  return false;
+}
 
 export async function registerReceiptRoute(fastify: FastifyInstance): Promise<void> {
   // ── POST /api/receipt ────────────────────────────────────────────────────────
   fastify.post('/api/receipt', async (req: FastifyRequest, reply: FastifyReply) => {
-    const uploaded = await req.file();
+    const uploaded = await req.file({ limits: { fileSize: MAX_RECEIPT_BYTES, files: 1 } });
 
     if (!uploaded) {
       return reply.status(400).send({ error: 'No image file uploaded' });
@@ -33,15 +54,21 @@ export async function registerReceiptRoute(fastify: FastifyInstance): Promise<vo
     if (imageBuffer.length === 0) {
       return reply.status(400).send({ error: 'Image file is empty' });
     }
+    if (imageBuffer.length > MAX_RECEIPT_BYTES) {
+      return reply.status(413).send({ error: 'Image file is too large (max 8 MB)' });
+    }
+    if (!hasValidImageMagic(imageBuffer, normMime)) {
+      return reply.status(415).send({ error: 'File content does not match the declared image type' });
+    }
 
     // ── Step 1: Claude Vision extraction ──────────────────────────────────────
     let receipt;
     try {
-      receipt = await extractReceipt(imageBuffer, mimeType);
+      receipt = await extractReceipt(imageBuffer, normMime);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[receipt] Extraction failed:', message);
-      return reply.status(502).send({ error: `Receipt extraction failed: ${message}` });
+      return reply.status(502).send({ error: 'Receipt extraction failed' });
     }
 
     // ── Step 2: Self-verify line item sums ────────────────────────────────────

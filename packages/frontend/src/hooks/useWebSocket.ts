@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { wsUrl } from '../lib/api.js';
 import type { WSMessage, BUNQSYScore, OracleVote, OracleVerdict, InterventionPayload, DreamBriefingPayload, ScoreDeltaExplainPayload } from '@bunqsy/shared';
 
 export interface WSState {
@@ -28,18 +29,21 @@ export function useWebSocket(): WSState {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectDelay = useRef<number>(1000);
+  const mountedRef = useRef(true);
 
   const connect = useCallback(() => {
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+    if (!mountedRef.current) return;
+    const ws = new WebSocket(wsUrl('/ws'));
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (wsRef.current !== ws || !mountedRef.current) return;
       reconnectDelay.current = 1000;
       setState(s => ({ ...s, connected: true }));
     };
 
     ws.onmessage = (event: MessageEvent<string>) => {
+      if (wsRef.current !== ws || !mountedRef.current) return;
       let msg: WSMessage;
       try {
         const raw = JSON.parse(event.data) as { type?: unknown; payload?: unknown };
@@ -55,14 +59,14 @@ export function useWebSocket(): WSState {
             return { ...s, score: msg.payload };
           case 'score_delta_explain':
             return { ...s, scoreDelta: msg.payload };
-          case 'oracle_vote':
-            // Reset vote list on new oracle cycle
+          case 'oracle_vote': {
             const isNewCycle = s.verdict !== null;
             return {
               ...s,
               votes: isNewCycle ? [msg.payload] : [...s.votes.slice(-5), msg.payload],
-              verdict: null
+              verdict: null,
             };
+          }
           case 'oracle_verdict':
             return { ...s, verdict: msg.payload };
           case 'intervention':
@@ -78,22 +82,43 @@ export function useWebSocket(): WSState {
     };
 
     ws.onclose = () => {
+      if (wsRef.current !== ws) return;
+      wsRef.current = null;
+      if (!mountedRef.current) return;
       setState(s => ({ ...s, connected: false }));
       const delay = reconnectDelay.current;
-      reconnectTimer.current = setTimeout(connect, delay);
+      reconnectTimer.current = setTimeout(() => {
+        reconnectTimer.current = null;
+        connect();
+      }, delay);
       reconnectDelay.current = Math.min(delay * 2, 30000);
     };
 
     ws.onerror = () => {
-      ws.close();
+      if (wsRef.current === ws) ws.close();
     };
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     connect();
     return () => {
-      if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
-      wsRef.current?.close();
+      mountedRef.current = false;
+      if (reconnectTimer.current) {
+        clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      const ws = wsRef.current;
+      wsRef.current = null;
+      if (ws) {
+        ws.onopen = null;
+        ws.onmessage = null;
+        ws.onclose = null;
+        ws.onerror = null;
+        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+          ws.close();
+        }
+      }
     };
   }, [connect]);
 

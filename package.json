@@ -1,19 +1,28 @@
 {
   "name": "bunqsy",
   "private": true,
+  "engines": {
+    "node": ">=22.12"
+  },
   "scripts": {
     "dev": "turbo run dev",
     "build": "turbo run build",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test:signing && vitest run --passWithNoTests",
+    "test:signing": "tsx packages/daemon/src/bunq/signing.test.ts",
+    "check": "npm run typecheck && npm run test && npm run build",
+    "audit": "npm audit --audit-level=high",
     "demo": "npx localtunnel --port 5173"
   },
   "workspaces": [
     "packages/*"
   ],
   "devDependencies": {
-    "turbo": "latest",
-    "tsx": "latest",
-    "typescript": "latest",
-    "dotenv": "latest"
+    "dotenv": "^17.4.2",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.18",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
   },
   "packageManager": "npm@11.11.0"
 }

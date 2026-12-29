@@ -3,11 +3,20 @@ import { getDb } from '../memory/db.js';
 import { getReviewQueue, approveReviewItem, bulkApproveQueue, getPendingReviewCount } from '../bookkeeping/review-queue.js';
 import { generateProfitAndLoss, generateTaxSummary } from '../bookkeeping/reports.js';
 import { getAllVatPeriods, markVatPeriodFiled } from '../bookkeeping/vat-tracker.js';
-import { exportToCSV, exportToMT940 } from '../bookkeeping/exporter.js';
+import { exportToCSV, exportToMT940, validateDateRange } from '../bookkeeping/exporter.js';
 import { getUncategorizedCount } from '../bookkeeping/ledger.js';
 import type { TaxCategory } from '@bunqsy/shared';
 import { TaxCategorySchema } from '@bunqsy/shared';
 import { wsEmit } from './ws.js';
+
+function resolveDateRange(query: { start?: string; end?: string }):
+  { ok: true; start: string; end: string } | { ok: false; error: string } {
+  const now = new Date();
+  return validateDateRange(
+    query.start ?? `${now.getUTCFullYear()}-01-01`,
+    query.end ?? now.toISOString().slice(0, 10),
+  );
+}
 
 export async function registerBookkeepingRoutes(
   fastify: FastifyInstance,
@@ -58,10 +67,9 @@ export async function registerBookkeepingRoutes(
   fastify.get(
     '/api/bookkeeping/pl',
     async (req: FastifyRequest<{ Querystring: { start?: string; end?: string } }>, reply: FastifyReply) => {
-      const now = new Date();
-      const start = req.query.start ?? `${now.getFullYear()}-01-01`;
-      const end   = req.query.end   ?? now.toISOString().slice(0, 10);
-      const pl    = generateProfitAndLoss(db, start, end);
+      const range = resolveDateRange(req.query);
+      if (!range.ok) return reply.status(400).send({ error: range.error });
+      const pl = generateProfitAndLoss(db, range.start, range.end);
       return reply.send(pl);
     },
   );
@@ -70,7 +78,10 @@ export async function registerBookkeepingRoutes(
   fastify.get(
     '/api/bookkeeping/tax-summary',
     async (req: FastifyRequest<{ Querystring: { year?: string } }>, reply: FastifyReply) => {
-      const year = parseInt(req.query.year ?? String(new Date().getFullYear()), 10);
+      const year = Number(req.query.year ?? String(new Date().getUTCFullYear()));
+      if (!Number.isInteger(year) || year < 2000 || year > 2100) {
+        return reply.status(400).send({ error: 'year must be an integer between 2000 and 2100' });
+      }
       const summary = generateTaxSummary(db, year);
       return reply.send(summary);
     },
@@ -86,8 +97,11 @@ export async function registerBookkeepingRoutes(
   fastify.post(
     '/api/bookkeeping/vat/:quarter/file',
     async (req: FastifyRequest<{ Params: { quarter: string }; Body: { year?: number } }>, reply: FastifyReply) => {
-      const quarter = parseInt(req.params.quarter, 10);
-      const year    = (req.body as { year?: number } | undefined)?.year ?? new Date().getFullYear();
+      const quarter = Number(req.params.quarter);
+      const year    = (req.body as { year?: number } | undefined)?.year ?? new Date().getUTCFullYear();
+      if (!Number.isInteger(quarter) || quarter < 1 || quarter > 4 || !Number.isInteger(year) || year < 2000 || year > 2100) {
+        return reply.status(400).send({ error: 'Invalid quarter or year' });
+      }
       const ok = markVatPeriodFiled(db, year, quarter);
       if (!ok) return reply.status(404).send({ error: 'Period not found or already filed' });
       return reply.send({ success: true });
@@ -98,13 +112,12 @@ export async function registerBookkeepingRoutes(
   fastify.get(
     '/api/bookkeeping/export/csv',
     async (req: FastifyRequest<{ Querystring: { start?: string; end?: string } }>, reply: FastifyReply) => {
-      const now   = new Date();
-      const start = req.query.start ?? `${now.getFullYear()}-01-01`;
-      const end   = req.query.end   ?? now.toISOString().slice(0, 10);
-      const csv   = exportToCSV(db, start, end);
+      const range = resolveDateRange(req.query);
+      if (!range.ok) return reply.status(400).send({ error: range.error });
+      const csv = exportToCSV(db, range.start, range.end);
       return reply
         .header('Content-Type', 'text/csv; charset=utf-8')
-        .header('Content-Disposition', `attachment; filename="bunqsy-export-${start}-${end}.csv"`)
+        .header('Content-Disposition', 'attachment; filename="bunqsy-export.csv"')
         .send(csv);
     },
   );
@@ -113,14 +126,13 @@ export async function registerBookkeepingRoutes(
   fastify.get(
     '/api/bookkeeping/export/mt940',
     async (req: FastifyRequest<{ Querystring: { start?: string; end?: string } }>, reply: FastifyReply) => {
-      const now   = new Date();
-      const start = req.query.start ?? `${now.getFullYear()}-01-01`;
-      const end   = req.query.end   ?? now.toISOString().slice(0, 10);
+      const range = resolveDateRange(req.query);
+      if (!range.ok) return reply.status(400).send({ error: range.error });
       const iban  = getIBAN();
-      const mt940 = exportToMT940(db, start, end, iban);
+      const mt940 = exportToMT940(db, range.start, range.end, iban);
       return reply
         .header('Content-Type', 'text/plain; charset=utf-8')
-        .header('Content-Disposition', `attachment; filename="bunqsy-export-${start}-${end}.mt940"`)
+        .header('Content-Disposition', 'attachment; filename="bunqsy-export.mt940"')
         .send(mt940);
     },
   );

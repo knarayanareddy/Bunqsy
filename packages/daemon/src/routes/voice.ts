@@ -92,6 +92,13 @@ export async function registerVoiceRoute(
     if (!audioBuffer || audioBuffer.length === 0) {
       return reply.status(400).send({ error: 'No audio file uploaded' });
     }
+    if (audioBuffer.length > 10 * 1024 * 1024) {
+      return reply.status(413).send({ error: 'Audio file is too large (max 10 MB)' });
+    }
+    const normalizedMime = mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
+    if (!normalizedMime.startsWith('audio/') && normalizedMime !== 'video/webm') {
+      return reply.status(415).send({ error: 'Unsupported audio type' });
+    }
 
     // ── Step 1: Speech-to-text ─────────────────────────────────────────────────
     let transcript: string;
@@ -100,7 +107,7 @@ export async function registerVoiceRoute(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[voice] STT failed:', message);
-      return reply.status(502).send({ error: `Transcription failed: ${message}` });
+      return reply.status(502).send({ error: 'Transcription failed' });
     }
 
     if (!transcript) {
@@ -277,7 +284,7 @@ export async function registerVoiceRoute(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[voice] TTS failed:', message);
-      return reply.status(502).send({ error: message });
+      return reply.status(502).send({ error: 'Speech synthesis failed' });
     }
   });
 }

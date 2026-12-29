@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { WSState } from '../hooks/useWebSocket.js';
 import type { DreamBriefingType } from './DreamBriefing.js';
 import type { ForecastPoint, InterventionRow, AccountSummary, OracleVote } from '@bunqsy/shared';
@@ -724,14 +725,16 @@ function ConnectedAccounts({ summaries }: { summaries: AccountSummary[] }): Reac
 
 type ConfirmState = 'idle' | 'confirming' | 'loading' | 'done';
 
-function ActionCard({ title, subtitle, icon, color, statusPillLabel, onApply }: {
+function ActionCard({ title, subtitle, icon, color, statusPillLabel, disabled, onApply }: {
   title: string; subtitle: string; icon: string; color: string;
   statusPillLabel?: string;
+  disabled?: boolean;
   onApply: () => Promise<void>;
 }): React.JSX.Element {
   const [confirmState, setConfirmState] = useState<ConfirmState>('idle');
 
   async function handleApply(): Promise<void> {
+    if (disabled) return;
     if (confirmState === 'confirming') {
       setConfirmState('loading');
       try {
@@ -795,7 +798,11 @@ function ActionCard({ title, subtitle, icon, color, statusPillLabel, onApply }: 
       </div>
 
       {/* CTA */}
-      {confirmState === 'done' ? (
+      {disabled ? (
+        <div style={{ fontSize: 11, fontWeight: 700, color: 'rgba(255,255,255,0.35)', whiteSpace: 'nowrap' }}>
+          Preview only
+        </div>
+      ) : confirmState === 'done' ? (
         <div style={{ fontSize: 12, fontWeight: 700, color: '#10B981', whiteSpace: 'nowrap' }}>Done ✓</div>
       ) : confirmState === 'confirming' ? (
         <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
@@ -989,14 +996,14 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
 
   const fetchInsights = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch('/api/insights');
+      const res = await apiFetch('/api/insights');
       if (res.ok) setData(await res.json() as InsightsData);
     } catch { /* daemon offline — keep previous data */ }
   }, []);
 
   const fetchFeed = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch('/api/interventions');
+      const res = await apiFetch('/api/interventions');
       if (res.ok) setFeed(await res.json() as InterventionRow[]);
     } catch { /* silent */ }
   }, []);
@@ -1021,7 +1028,7 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
   const fraudVote = ws.votes.find(v => v.agentId === 'fraud-shadow');
 
   // Derive Take Action items
-  type ActionItem = { key: string; title: string; subtitle: string; icon: string; color: string; statusPill?: string; onApply: () => Promise<void> };
+  type ActionItem = { key: string; title: string; subtitle: string; icon: string; color: string; statusPill?: string; disabled?: boolean; onApply: () => Promise<void> };
   const actions: ActionItem[] = [];
 
   if (ws.intervention) {
@@ -1047,9 +1054,10 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
   if (jarVote && !actions.find(a => a.key === 'jar')) {
     actions.push({
       key: 'jar', title: 'Auto-Round Up', icon: '🐷', color: '#10B981',
-      statusPill: 'READY',
-      subtitle: jarVote.rationale?.slice(0, 80) ?? 'Optimise your savings jars this week',
-      onApply: async () => { await fetch('/api/dismiss/jar-suggestion', { method: 'POST' }).catch(() => {}); },
+      statusPill: 'DEMO',
+      disabled: true,
+      subtitle: `Preview only — savings-jar auto-round-up is not wired to a bunq action: ${jarVote.rationale?.slice(0, 70) ?? 'Optimise your savings jars this week'}`,
+      onApply: async () => {},
     });
   }
 
@@ -1057,23 +1065,24 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
   dreamSuggestions.slice(0, 3 - actions.length).forEach((s, i) => {
     actions.push({
       key: `dream-${i}`, title: 'Dream Suggestion', icon: '✨', color: '#00bfff',
-      statusPill: 'AUTO',
-      subtitle: s.slice(0, 80) + (s.length > 80 ? '…' : ''),
-      onApply: async () => { await Promise.resolve(); },
+      statusPill: 'DEMO',
+      disabled: true,
+      subtitle: 'Preview only — ' + s.slice(0, 70) + (s.length > 70 ? '…' : ''),
+      onApply: async () => {},
     });
   });
 
   if (actions.length === 0) {
     actions.push(
       { key: 'd1', title: 'Auto-Round Up', icon: '🐷', color: '#10B981',
-        statusPill: 'READY',
-        subtitle: 'Save a little more each week automatically', onApply: async () => { await Promise.resolve(); } },
+        statusPill: 'DEMO', disabled: true,
+        subtitle: 'Demo preview only — save a little more each week automatically', onApply: async () => {} },
       { key: 'd2', title: 'Invest Spare Cash', icon: '🏦', color: '#F59E0B',
-        statusPill: 'READY',
-        subtitle: 'Expected 4.2% APY on idle balance', onApply: async () => { await Promise.resolve(); } },
+        statusPill: 'DEMO', disabled: true,
+        subtitle: 'Demo preview only — expected 4.2% APY on idle balance', onApply: async () => {} },
       { key: 'd3', title: 'Review Subscriptions', icon: '📺', color: '#8B5CF6',
-        statusPill: 'AUTO',
-        subtitle: 'Consolidate streaming platforms & save', onApply: async () => { await Promise.resolve(); } },
+        statusPill: 'DEMO', disabled: true,
+        subtitle: 'Demo preview only — consolidate streaming platforms & save', onApply: async () => {} },
     );
   }
 
@@ -1184,7 +1193,7 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 }}>
           <div style={card.title}>Take Action</div>
           <button
-            onClick={() => { void fetch('/api/interventions').then(r => r.json()); }}
+            onClick={() => { void apiFetch('/api/interventions').then(r => r.json()); }}
             style={{ background: 'none', border: 'none', cursor: 'pointer', fontSize: 11, color: '#3b82f6', fontWeight: 600, padding: 0 }}
           >
             View All →
@@ -1200,6 +1209,7 @@ export function InsightsScreen({ ws, dreamBriefing, accountSummaries, onConfirmP
               icon={a.icon}
               color={a.color}
               statusPillLabel={a.statusPill}
+              disabled={a.disabled}
               onApply={a.onApply}
             />
           ))}

@@ -12,6 +12,38 @@ interface JournalRow {
   counterparty_name: string | null;
 }
 
+/** Validate an ISO date (YYYY-MM-DD) and ensure start <= end, bounded to 5 years. */
+export function validateDateRange(start: unknown, end: unknown): { ok: true; start: string; end: string } | { ok: false; error: string } {
+  const iso = /^\d{4}-\d{2}-\d{2}$/;
+  if (typeof start !== 'string' || typeof end !== 'string' || !iso.test(start) || !iso.test(end)) {
+    return { ok: false, error: 'start and end must be YYYY-MM-DD dates' };
+  }
+  const startDate = new Date(`${start}T00:00:00Z`);
+  const endDate = new Date(`${end}T00:00:00Z`);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())
+    || startDate.toISOString().slice(0, 10) !== start
+    || endDate.toISOString().slice(0, 10) !== end) {
+    return { ok: false, error: 'start or end is not a real calendar date' };
+  }
+  if (startDate.getTime() > endDate.getTime()) {
+    return { ok: false, error: 'start must be before or equal to end' };
+  }
+  const maxRangeMs = 5 * 366 * 24 * 60 * 60 * 1000;
+  if (endDate.getTime() - startDate.getTime() > maxRangeMs) {
+    return { ok: false, error: 'date range is too large (max 5 years)' };
+  }
+  return { ok: true, start, end };
+}
+
+/** Strip control characters/newlines and MT940 field delimiters from free text. */
+export function sanitizeMT940Field(value: string): string {
+  return value
+    .replace(/[\r\n\x00-\x1f\x7f]+/g, ' ')
+    .replace(/:/g, '-')
+    .slice(0, 80)
+    .trim();
+}
+
 export function exportToCSV(
   db: Database.Database,
   startDate: string,
@@ -35,14 +67,14 @@ export function exportToCSV(
   const lines = [headers.join(',')];
   for (const row of rows) {
     const fields = [
-      row.date,
+      escapeCSV(row.date),
       escapeCSV(row.counterparty_name ?? ''),
       escapeCSV(row.description ?? ''),
       (row.amount_cents / 100).toFixed(2),
       (row.vat_amount_cents / 100).toFixed(2),
-      row.category,
-      row.debit_account,
-      row.credit_account,
+      escapeCSV(row.category),
+      escapeCSV(row.debit_account),
+      escapeCSV(row.credit_account),
       row.is_business_expense ? 'YES' : 'NO',
     ];
     lines.push(fields.join(','));
@@ -51,11 +83,16 @@ export function exportToCSV(
   return lines.join('\r\n');
 }
 
-function escapeCSV(value: string): string {
-  if (value.includes(',') || value.includes('"') || value.includes('\n')) {
-    return `"${value.replace(/"/g, '""')}"`;
+export function escapeCSV(value: string): string {
+  // Neutralize spreadsheet formula injection before quoting.
+  let safe = value;
+  if (/^[=+\-@\t\r]/.test(safe)) {
+    safe = `'${safe}`;
   }
-  return value;
+  if (safe.includes(',') || safe.includes('"') || safe.includes('\n') || safe.includes('\r')) {
+    return `"${safe.replace(/"/g, '""')}"`;
+  }
+  return safe;
 }
 
 export function exportToMT940(
@@ -87,7 +124,7 @@ export function exportToMT940(
 
   const lines: string[] = [];
   lines.push(`:20:BUNQSY-EXPORT`);
-  lines.push(`:25:${iban}`);
+  lines.push(`:25:${sanitizeMT940Field(iban)}`);
   lines.push(`:28C:00001/001`);
 
   const sign = openingBalance >= 0 ? 'C' : 'D';
@@ -100,7 +137,7 @@ export function exportToMT940(
     const absAmount = Math.abs(amount).toFixed(2);
     const dateStr   = formatDate(row.date);
     lines.push(`:61:${dateStr}${dateStr}${cr}${absAmount}NONREF`);
-    lines.push(`:86:${row.category}/${escapeCSV(row.counterparty_name ?? 'UNKNOWN')}`);
+    lines.push(`:86:${sanitizeMT940Field(row.category)}/${sanitizeMT940Field(row.counterparty_name ?? 'UNKNOWN')}`);
     runningBalance += amount;
   }
 

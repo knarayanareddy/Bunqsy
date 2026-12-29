@@ -1,4 +1,5 @@
 import { useState, useCallback } from 'react';
+import { apiFetch } from '../lib/api.js';
 
 export interface SimVote {
   agent: string;
@@ -43,7 +44,7 @@ export function useLocalSim() {
     setFraudModalOpen(false);
 
     setVotes(AGENTS_IDLE.map(a => ({ ...a, status: 'RUNNING' as const })));
-    void fetch('/api/demo/fraud', { method: 'POST' });
+    void apiFetch('/api/demo/fraud', { method: 'POST' });
 
     const steps: Array<{ confidence: number; message: string; status: SimVote['status']; delayMs: number }> = [
       { confidence: 12, message: 'Balance sufficient — no anomaly',                          status: 'CLEAR',     delayMs: 800  },
@@ -86,7 +87,7 @@ export function useLocalSim() {
     setSalaryIntervention(null);
 
     setVotes(AGENTS_IDLE.map(a => ({ ...a, status: 'RUNNING' as const })));
-    void fetch('/api/demo/salary', { method: 'POST' });
+    void apiFetch('/api/demo/salary', { method: 'POST' });
 
     const steps: Array<{ confidence: number; message: string; delayMs: number }> = [
       { confidence: 88, message: 'Salary detected — balance healthy', delayMs: 400  },

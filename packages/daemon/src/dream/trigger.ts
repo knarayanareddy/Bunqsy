@@ -1,4 +1,5 @@
 import { fork } from 'child_process';
+import { existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { v4 as uuid } from 'uuid';
@@ -28,6 +29,22 @@ type WorkerMessage = WorkerCompleteMessage | WorkerErrorMessage;
 
 const WORKER_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes
 
+export class DreamAlreadyRunningError extends Error {
+  constructor(public readonly sessionId: string) {
+    super(`Dream session ${sessionId} is already running`);
+    this.name = 'DreamAlreadyRunningError';
+  }
+}
+
+/** Choose the TS worker with tsx in development, or compiled JS in built deployments. */
+export function resolveDreamWorker(): { path: string; execArgv: string[] } {
+  const tsWorker = join(__dirname, 'worker.ts');
+  if (existsSync(tsWorker)) {
+    return { path: tsWorker, execArgv: ['--import', 'tsx'] };
+  }
+  return { path: join(__dirname, 'worker.js'), execArgv: [] };
+}
+
 export async function triggerDream(
   db: Database.Database,
   wsEmit: (msg: WSMessage) => void,
@@ -35,21 +52,38 @@ export async function triggerDream(
 ): Promise<string> {
   const sessionId = uuid();
 
-  // Append-only insert — never update or delete (constitutional rule)
-  db.prepare(
-    `INSERT INTO dream_sessions (id, trigger_type, status, triggered_at)
-     VALUES (?, ?, 'RUNNING', datetime('now'))`,
-  ).run(sessionId, triggerType);
+  // Atomic check+insert prevents concurrent triggers from creating two RUNNING
+  // sessions. better-sqlite3 transactions are synchronous and serialized.
+  const insert = db.transaction(() => {
+    const running = db
+      .prepare(`SELECT id FROM dream_sessions WHERE status = 'RUNNING' LIMIT 1`)
+      .get() as { id: string } | undefined;
+    if (running) throw new DreamAlreadyRunningError(running.id);
+    // Append-only insert — never update or delete (constitutional rule)
+    db.prepare(
+      `INSERT INTO dream_sessions (id, trigger_type, status, triggered_at)
+       VALUES (?, ?, 'RUNNING', datetime('now'))`,
+    ).run(sessionId, triggerType);
+  });
+  insert();
 
   console.log(`[dream] Starting session ${sessionId} (${triggerType})`);
 
   // Fork the worker — it opens its own DB connection and never touches execute.ts
-  const workerPath = join(__dirname, 'worker.js');
-  const worker = fork(workerPath, [], {
-    execArgv: ['--import', 'tsx'],
-    env:      { ...process.env, DREAM_SESSION_ID: sessionId },
-    silent:   false,
-  });
+  const workerSpec = resolveDreamWorker();
+  let worker: ReturnType<typeof fork>;
+  try {
+    worker = fork(workerSpec.path, [], {
+      execArgv: workerSpec.execArgv,
+      env:      { ...process.env, DREAM_SESSION_ID: sessionId },
+      silent:   false,
+    });
+  } catch (err) {
+    db.prepare(
+      `UPDATE dream_sessions SET status = 'FAILED', completed_at = datetime('now') WHERE id = ? AND status = 'RUNNING'`,
+    ).run(sessionId);
+    throw err;
+  }
 
   // Constitutional rule: kill worker after 10 minutes
   const killTimeout = setTimeout(() => {
@@ -113,15 +147,20 @@ export async function triggerDream(
     clearTimeout(killTimeout);
     console.error(`[dream] Worker process error for ${sessionId}:`, err.message);
     db.prepare(
-      `UPDATE dream_sessions SET status = 'FAILED', completed_at = datetime('now') WHERE id = ?`,
+      `UPDATE dream_sessions SET status = 'FAILED', completed_at = datetime('now') WHERE id = ? AND status = 'RUNNING'`,
     ).run(sessionId);
   });
 
-  worker.on('exit', (code) => {
+  worker.on('exit', (code, signal) => {
     clearTimeout(killTimeout);
-    if (code !== 0 && code !== null) {
-      console.warn(`[dream] Worker for ${sessionId} exited with code ${code}`);
+    if (code !== 0 || signal) {
+      console.warn(`[dream] Worker for ${sessionId} exited with code ${code ?? 'null'}${signal ? ` signal ${signal}` : ''}`);
     }
+    // If the worker died without sending COMPLETE/ERROR, do not leave the
+    // session RUNNING forever (which would block future triggers).
+    db.prepare(
+      `UPDATE dream_sessions SET status = 'FAILED', completed_at = datetime('now') WHERE id = ? AND status = 'RUNNING'`,
+    ).run(sessionId);
   });
 
   return sessionId;

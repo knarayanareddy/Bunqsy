@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../lib/api.js';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -87,7 +88,7 @@ function BunqCard({ card, idx, onRefresh, isSandboxDemo = false }: {
       if (!planId) return;
       setFreezeState('executing');
       try {
-        const res = await fetch(`/api/confirm/${planId}`, { method: 'POST' });
+        const res = await apiFetch(`/api/confirm/${planId}`, { method: 'POST' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         setLocalStatus(frozen ? 'ACTIVE' : 'DEACTIVATED');
         setFreezeState('done');
@@ -103,7 +104,7 @@ function BunqCard({ card, idx, onRefresh, isSandboxDemo = false }: {
 
     const endpoint = frozen ? 'unfreeze' : 'freeze';
     try {
-      const res = await fetch(`/api/cards/${card.id}/${endpoint}`, {
+      const res = await apiFetch(`/api/cards/${card.id}/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -125,7 +126,7 @@ function BunqCard({ card, idx, onRefresh, isSandboxDemo = false }: {
 
   async function handleCancel(): Promise<void> {
     if (planId) {
-      await fetch(`/api/confirm/${planId}`, {
+      await apiFetch(`/api/confirm/${planId}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ action: 'allow' }),
@@ -382,7 +383,7 @@ export function CardsPanel(): React.JSX.Element {
 
   const fetchCards = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch('/api/cards');
+      const res = await apiFetch('/api/cards');
       if (res.ok) {
         setCards(await res.json() as CardSummary[]);
         setError(null);
@@ -399,7 +400,7 @@ export function CardsPanel(): React.JSX.Element {
 
   const fetchGoals = useCallback(async (): Promise<void> => {
     try {
-      const res = await fetch('/api/bunq-goals');
+      const res = await apiFetch('/api/bunq-goals');
       if (res.ok) setGoals(await res.json() as BunqGoalSummary[]);
     } catch { /* silent */ }
   }, []);

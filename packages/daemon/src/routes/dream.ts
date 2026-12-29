@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify';
 import { getDb } from '../memory/db.js';
-import { triggerDream } from '../dream/trigger.js';
+import { DreamAlreadyRunningError, triggerDream } from '../dream/trigger.js';
 import { wsEmit } from './ws.js';
 import type { DreamSessionRow } from '@bunqsy/shared';
 
@@ -22,8 +22,19 @@ export async function registerDreamRoutes(fastify: FastifyInstance): Promise<voi
       });
     }
 
-    const sessionId = await triggerDream(db, wsEmit, 'manual');
-    return reply.status(202).send({ sessionId, status: 'RUNNING' });
+    try {
+      const sessionId = await triggerDream(db, wsEmit, 'manual');
+      return reply.status(202).send({ sessionId, status: 'RUNNING' });
+    } catch (err) {
+      if (err instanceof DreamAlreadyRunningError) {
+        return reply.status(409).send({
+          error: 'A dream session is already running',
+          sessionId: err.sessionId,
+          status: 'RUNNING',
+        });
+      }
+      throw err;
+    }
   });
 
   // ── GET /api/dream/latest — most recent completed session ───────────────────

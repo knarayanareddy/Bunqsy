@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { apiFetch } from '../../lib/api.js';
 
 interface Status {
   totalTransactions: number;
@@ -13,7 +14,7 @@ export function BookkeepingStatus({ onExportClick }: { onExportClick: () => void
   useEffect(() => {
     void (async () => {
       try {
-        const res = await fetch('/api/bookkeeping/status');
+        const res = await apiFetch('/api/bookkeeping/status');
         if (res.ok) setStatus(await res.json() as Status);
       } catch { /* daemon offline */ }
     })();

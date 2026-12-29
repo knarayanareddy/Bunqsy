@@ -85,13 +85,18 @@ const SEED: SeedRow[] = [
 
 import { v4 as uuidv4 } from 'uuid';
 
+/** Demo routes mutate transaction/dream data and are never allowed in production. */
+export function isDemoAllowed(env: string | undefined = process.env['BUNQ_ENV']): boolean {
+  return env !== 'production';
+}
+
 export async function registerDemoRoute(
   fastify: FastifyInstance,
   triggerTick?: () => Promise<void>,
   getAID?: () => number,
 ): Promise<void> {
   fastify.post('/api/demo/reset', async (_req: FastifyRequest, reply: FastifyReply) => {
-    if (process.env['BUNQ_ENV'] === 'production') {
+    if (!isDemoAllowed()) {
       return reply.status(403).send({ error: 'Demo reset is not available in production' });
     }
     const db = getDb();
@@ -144,6 +149,9 @@ export async function registerDemoRoute(
 
   // ─── Simulate Salary ───
   fastify.post('/api/demo/salary', async (_req, reply) => {
+    if (!isDemoAllowed()) {
+      return reply.status(403).send({ error: 'Demo salary simulation is not available in production' });
+    }
     const db = getDb();
     const AID = getAID?.() ?? 1;
 
@@ -165,7 +173,7 @@ export async function registerDemoRoute(
 
   // ─── Fund sandbox via sugardaddy@bunq.com ───
   fastify.post('/api/demo/fund-sandbox', async (_req: FastifyRequest, reply: FastifyReply) => {
-    if (process.env['BUNQ_ENV'] === 'production') {
+    if (!isDemoAllowed()) {
       return reply.status(403).send({ error: 'Sandbox funding is not available in production' });
     }
 
@@ -173,7 +181,7 @@ export async function registerDemoRoute(
     const db  = getDb();
 
     const sessionRow = db
-      .prepare(`SELECT user_id FROM sessions ORDER BY created_at DESC LIMIT 1`)
+      .prepare(`SELECT user_id FROM sessions ORDER BY created_at DESC, id DESC LIMIT 1`)
       .get() as { user_id: number } | undefined;
 
     if (!sessionRow) return reply.status(500).send({ error: 'No active session' });
@@ -205,6 +213,9 @@ export async function registerDemoRoute(
 
   // ─── Simulate Fraud ───
   fastify.post('/api/demo/fraud', async (_req, reply) => {
+    if (!isDemoAllowed()) {
+      return reply.status(403).send({ error: 'Demo fraud simulation is not available in production' });
+    }
     const db = getDb();
     const AID = getAID?.() ?? 1;
 

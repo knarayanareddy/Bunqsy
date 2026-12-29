@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { apiFetch } from './lib/api.js';
 import type { AccountSummary } from '@bunqsy/shared';
 import { useWebSocket } from './hooks/useWebSocket.js';
 import { useLocalSim } from './hooks/useLocalSim.js';
@@ -84,6 +85,7 @@ export function App(): React.JSX.Element {
   const [dreamModalOpen, setDreamModalOpen] = useState(false);
   const [dreamBriefing, setDreamBriefing] = useState<DreamBriefingType | null>(null);
   const [dreamRunning, setDreamRunning] = useState(false);
+  const [dreamNotice, setDreamNotice] = useState('');
   const [accountSummaries, setAccountSummaries] = useState<AccountSummary[]>([]);
   const [weeklySpending, setWeeklySpending] = useState<Array<{ day: string; amount: number }> | null>(null);
   const [liveGoals, setLiveGoals] = useState<Array<{ name: string; targetAmount: number; currentAmount: number }> | null>(null);
@@ -102,7 +104,7 @@ export function App(): React.JSX.Element {
     let cancelled = false;
     async function fetchAccounts(): Promise<void> {
       try {
-        const res = await fetch('/api/accounts');
+        const res = await apiFetch('/api/accounts');
         if (!res.ok) return;
         const data = await res.json() as AccountSummary[];
         if (!cancelled) setAccountSummaries(data);
@@ -118,8 +120,8 @@ export function App(): React.JSX.Element {
     async function fetchInsightsLite(): Promise<void> {
       try {
         const [insRes, statusRes] = await Promise.all([
-          fetch('/api/insights').then(r => r.ok ? r.json() : null).catch(() => null),
-          fetch('/api/bookkeeping/status').then(r => r.ok ? r.json() : null).catch(() => null),
+          apiFetch('/api/insights').then(r => r.ok ? r.json() : null).catch(() => null),
+          apiFetch('/api/bookkeeping/status').then(r => r.ok ? r.json() : null).catch(() => null),
         ]);
         if (cancelled) return;
         if (insRes?.weeklySpending) setWeeklySpending(insRes.weeklySpending as Array<{ day: string; amount: number }>);
@@ -162,12 +164,32 @@ export function App(): React.JSX.Element {
       completedAt: new Date().toISOString(),
     });
     setDreamRunning(false);
+    setDreamNotice('');
     setDreamModalOpen(true);
     void speakText('Your dream mode analysis is complete. Opening your financial briefing now.');
   }, [ws.dreamBriefing]);
 
+  async function handleDreamTrigger(): Promise<void> {
+    if (dreamRunning) return;
+    setDreamRunning(true);
+    setDreamNotice('');
+    try {
+      const res = await apiFetch('/api/dream/trigger', { method: 'POST' });
+      const body = await res.json().catch(() => ({})) as { error?: string; message?: string };
+      if (!res.ok && res.status !== 409) {
+        throw new Error(body.error || body.message || `HTTP ${res.status}`);
+      }
+      if (res.status === 409) {
+        setDreamNotice('Dream Mode is already running — your briefing will open when it completes.');
+      }
+    } catch (err) {
+      setDreamRunning(false);
+      setDreamNotice(`Dream Mode failed to start: ${err instanceof Error ? err.message : 'unknown error'}`);
+    }
+  }
+
   async function handleDemoReset(): Promise<void> {
-    await fetch('/api/demo/reset', { method: 'POST' });
+    await apiFetch('/api/demo/reset', { method: 'POST' });
     window.location.reload();
   }
 
@@ -255,25 +277,7 @@ export function App(): React.JSX.Element {
 
             <DreamTrigger
               running={dreamRunning}
-              onTrigger={async () => {
-                setDreamRunning(true);
-                await fetch('/api/demo/reset', { method: 'POST' });
-                setTimeout(() => {
-                  setDreamBriefing({
-                    sessionId: '1',
-                    briefingText: "Last night I analysed your last 7 days of spending. You're tracking well against your Amsterdam goal — you saved €140 more than last week.",
-                    dnaCard: 'Disciplined saver, impulsive weekends',
-                    suggestions: [
-                      'Cap weekend dining at €80 this week',
-                      'Move €200 to Amsterdam trip goal now',
-                      'Cancel duplicate streaming subscriptions',
-                    ],
-                    completedAt: new Date().toISOString(),
-                  });
-                  setDreamRunning(false);
-                  setDreamModalOpen(true);
-                }, 3000);
-              }}
+              onTrigger={() => { void handleDreamTrigger(); }}
             />
 
             <div style={{
@@ -320,6 +324,22 @@ export function App(): React.JSX.Element {
       {/* ── Main layout ────────────────────────────────────────────────────── */}
       <main style={{ maxWidth: '1400px', margin: '0 auto', padding: '28px 24px', position: 'relative', zIndex: 1 }}>
 
+      {dreamNotice && (
+        <div role="status" aria-live="polite" style={{
+          marginBottom: '14px', padding: '10px 16px', borderRadius: '14px',
+          background: 'rgba(0,191,255,0.08)', border: '1px solid rgba(0,191,255,0.22)',
+          display: 'flex', alignItems: 'center', gap: '10px',
+          fontSize: '12px', color: 'rgba(255,255,255,0.8)',
+        }}>
+          <span>{dreamNotice}</span>
+          <button
+            onClick={() => setDreamNotice('')}
+            aria-label="Dismiss Dream Mode message"
+            style={{ marginLeft: 'auto', background: 'none', border: 'none', color: 'rgba(255,255,255,0.4)', cursor: 'pointer' }}
+          >✕</button>
+        </div>
+      )}
+
       {/* ── Insights Tab ────────────────────────────────────────────────────── */}
       {activeTab === 'insights' && (
         <InsightsScreen
@@ -327,10 +347,10 @@ export function App(): React.JSX.Element {
           dreamBriefing={dreamBriefing}
           accountSummaries={accountSummaries}
           onConfirmPlan={async (planId) => {
-            await fetch(`/api/confirm/${planId}`, { method: 'POST' });
+            await apiFetch(`/api/confirm/${planId}`, { method: 'POST' });
           }}
           onDismissIntervention={(id) => {
-            void fetch(`/api/dismiss/${id}`, { method: 'POST' });
+            void apiFetch(`/api/dismiss/${id}`, { method: 'POST' });
             setDismissedInterventionId(id);
           }}
         />
@@ -419,15 +439,15 @@ export function App(): React.JSX.Element {
               onConfirm={async () => {
                 const { id, executionPlanId } = ws.intervention!;
                 if (executionPlanId) {
-                  await fetch(`/api/confirm/${executionPlanId}`, { method: 'POST' });
+                  await apiFetch(`/api/confirm/${executionPlanId}`, { method: 'POST' });
                 } else {
-                  await fetch(`/api/dismiss/${id}`, { method: 'POST' });
+                  await apiFetch(`/api/dismiss/${id}`, { method: 'POST' });
                 }
                 setDismissedInterventionId(id);
               }}
               onDismiss={() => {
                 const id = ws.intervention!.id;
-                void fetch(`/api/dismiss/${id}`, { method: 'POST' });
+                void apiFetch(`/api/dismiss/${id}`, { method: 'POST' });
                 setDismissedInterventionId(id);
               }}
             />
@@ -523,7 +543,7 @@ export function App(): React.JSX.Element {
                 onClick={async () => {
                   setFundingState('loading');
                   try {
-                    const r = await fetch('/api/demo/fund-sandbox', { method: 'POST' });
+                    const r = await apiFetch('/api/demo/fund-sandbox', { method: 'POST' });
                     if (!r.ok) throw new Error();
                     setFundingState('done'); setTxRefreshKey(k => k+1);
                     setTimeout(() => setFundingState('idle'), 6000);
@@ -950,7 +970,7 @@ export function App(): React.JSX.Element {
             onClick={async () => {
               setFundingState('loading');
               try {
-                const res = await fetch('/api/demo/fund-sandbox', { method: 'POST' });
+                const res = await apiFetch('/api/demo/fund-sandbox', { method: 'POST' });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 setFundingState('done');
                 setTxRefreshKey(k => k + 1);

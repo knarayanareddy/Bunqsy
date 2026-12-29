@@ -6,7 +6,10 @@ dotenv.config({ path: path.join(__dirname, '../../../.env') });
 import Fastify from 'fastify';
 import { getDb, closeDb } from './memory/db.js';
 import { createSession, refreshSessionIfNeeded } from './bunq/auth.js';
+import { loadLatestSession, storeSession } from './bunq/sessionStore.js';
 import { BunqClient } from './bunq/client.js';
+import { isAuthorizedRequest, isProtectedPath } from './lib/apiAuth.js';
+import { setRawBody } from './lib/rawBody.js';
 import { createOracle } from './oracle/index.js';
 import { dispatchIntervention } from './intervention/engine.js';
 import { startHeartbeatLoop, runTick } from './heartbeat/loop.js';
@@ -21,53 +24,10 @@ import { registerDemoRoute } from './routes/demo.js';
 import { registerBookkeepingRoutes } from './routes/bookkeeping.js';
 import { scheduleDreamMode } from './dream/scheduler.js';
 import { triggerDream } from './dream/trigger.js';
-import type { SessionRow, BUNQSYScore, InterventionPayload, OracleVerdict, ScoreDeltaExplainPayload } from '@bunqsy/shared';
-import type { BunqSession } from './bunq/auth.js';
+import type { BUNQSYScore, InterventionPayload, OracleVerdict, ScoreDeltaExplainPayload } from '@bunqsy/shared';
 import type { RecallSnapshot } from './heartbeat/recall.js';
 import { setAccountSummaries, setLastScore } from './state.js';
 import { registerNotificationFilter } from './bunq/execute.js';
-
-// ─── Session persistence helpers ─────────────────────────────────────────────
-
-function loadSessionFromDb(): BunqSession | null {
-  const db  = getDb();
-  const row = db
-    .prepare(`SELECT * FROM sessions ORDER BY created_at DESC LIMIT 1`)
-    .get() as SessionRow | undefined;
-
-  if (!row) return null;
-
-  const expiresAt = new Date(row.expires_at);
-  // Discard sessions that expire within the next 5 minutes
-  if (expiresAt.getTime() - Date.now() < 5 * 60 * 1000) return null;
-
-  return {
-    installationToken: row.installation_token,
-    sessionToken:      row.session_token,
-    userId:            row.user_id,
-    keyPair:           { privateKeyPem: row.private_key_pem, publicKeyPem: row.public_key_pem },
-    expiresAt,
-    serverPublicKey:   row.server_public_key,
-  };
-}
-
-function storeSession(session: BunqSession): void {
-  const db = getDb();
-  db.prepare(`
-    INSERT INTO sessions
-      (installation_token, session_token, user_id, public_key_pem, private_key_pem,
-       server_public_key, expires_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    session.installationToken,
-    session.sessionToken,
-    session.userId,
-    session.keyPair.publicKeyPem,
-    session.keyPair.privateKeyPem,
-    session.serverPublicKey,
-    session.expiresAt.toISOString(),
-  );
-}
 
 // ─── Boot ─────────────────────────────────────────────────────────────────────
 
@@ -79,7 +39,7 @@ async function boot(): Promise<void> {
   console.log('[bunqsy] Database ready');
 
   // ── bunq session ───────────────────────────────────────────────────────────
-  let session = loadSessionFromDb();
+  let session = loadLatestSession();
 
   if (!session) {
     const apiKey = process.env['BUNQ_API_KEY'];
@@ -91,26 +51,71 @@ async function boot(): Promise<void> {
     console.log(`[bunqsy] Session created for userId=${session.userId}`);
   } else {
     console.log(`[bunqsy] Restored session for userId=${session.userId}`);
-    session = await refreshSessionIfNeeded(session);
+    const previous = session;
+    session = await refreshSessionIfNeeded(previous);
+    if (session !== previous) storeSession(session);
   }
 
   // ── Fastify ────────────────────────────────────────────────────────────────
   const fastify = Fastify({ logger: { level: 'warn' } });
 
+  // Expose the unparsed JSON body to the webhook handler so signatures verify
+  // against the exact bytes bunq signed.
+  fastify.addContentTypeParser('application/json', { parseAs: 'string' }, (req, body, done) => {
+    const raw = typeof body === 'string' ? body : body.toString('utf8');
+    setRawBody(req, raw);
+    if (raw.length === 0) {
+      done(null, {});
+      return;
+    }
+    try {
+      done(null, JSON.parse(raw) as unknown);
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+
+  // Optional bearer auth. When DAEMON_API_TOKEN is unset the daemon relies on
+  // loopback binding; when set, every /api/* route (except the signature-checked
+  // bunq webhook) and the WebSocket require the token.
+  const apiToken = process.env['DAEMON_API_TOKEN']?.trim();
+  if (apiToken) {
+    fastify.addHook('onRequest', async (req, reply) => {
+      if (req.method === 'OPTIONS') return;
+      if (!isProtectedPath(req.url)) return;
+      if (!isAuthorizedRequest(req.headers, req.url, apiToken)) {
+        return reply.status(401).send({ error: 'Unauthorized' });
+      }
+    });
+  }
+
   // CORS — required because frontend (5173) and daemon (3001) are different origins.
-  // Bunq audit fix: without this, hard reloads / prod deployments 403.
-  // Production origin is allow-listed via FRONTEND_URL / WEBHOOK_PUBLIC_URL; fallback to true only if neither is set (warn).
+  // Production origins must be explicitly configured; never fall back to allow-all.
   const prodOrigins = [
     process.env.FRONTEND_URL,
     process.env.WEBHOOK_PUBLIC_URL,
   ].filter(Boolean) as string[];
-  if (process.env.BUNQ_ENV === 'production' && prodOrigins.length === 0) {
-    console.warn('[bunqsy] BUNQ_ENV=production but no FRONTEND_URL/WEBHOOK_PUBLIC_URL set — CORS will allow all origins (not recommended)');
+  const isProduction = process.env.BUNQ_ENV === 'production';
+  if (isProduction && prodOrigins.length === 0) {
+    console.warn('[bunqsy] BUNQ_ENV=production with no FRONTEND_URL/WEBHOOK_PUBLIC_URL — cross-origin browser requests are blocked');
   }
+  const allowedOrigins = new Set<string>([
+    ...prodOrigins,
+    ...(isProduction ? [] : [
+      'http://localhost:5173', 'http://127.0.0.1:5173',
+      'http://localhost:4173', 'http://127.0.0.1:4173',
+      'http://localhost:5174', 'http://127.0.0.1:5174',
+    ]),
+  ]);
   await fastify.register((await import('@fastify/cors')).default, {
-    origin: process.env.BUNQ_ENV === 'sandbox'
-      ? ['http://localhost:5173', 'http://127.0.0.1:5173', 'http://localhost:4173']
-      : (prodOrigins.length > 0 ? prodOrigins : true),
+    origin: (origin, cb) => {
+      // Non-browser clients send no Origin header; browsers must match the allowlist.
+      if (!origin || allowedOrigins.has(origin)) {
+        cb(null, true);
+      } else {
+        cb(null, false);
+      }
+    },
     credentials: false,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
@@ -161,8 +166,9 @@ async function boot(): Promise<void> {
   });
 
   // ── Listen ─────────────────────────────────────────────────────────────────
-  await fastify.listen({ port, host: '0.0.0.0' });
-  console.log(`[bunqsy] Server listening on http://0.0.0.0:${port}`);
+  const host = process.env['HOST']?.trim() || '127.0.0.1';
+  await fastify.listen({ port, host });
+  console.log(`[bunqsy] Server listening on http://${host}:${port}`);
 
   if (!webhookPublicUrl) {
     console.log('[bunqsy] WEBHOOK_PUBLIC_URL not set — webhook push disabled, polling only');

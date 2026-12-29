@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 
 export interface DreamBriefingType {
   sessionId: string;
@@ -68,11 +68,61 @@ interface BriefingModalProps {
 
 export function DreamBriefingModal({ briefing, onClose }: BriefingModalProps) {
   const [visible, setVisible] = useState(true);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
+  const titleId = 'dream-briefing-title';
 
   const handleClose = () => {
+    if (closeTimerRef.current !== null) return;
     setVisible(false);
-    setTimeout(onClose, 300);
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      onClose();
+    }, 300);
   };
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    dialog?.focus();
+    const getFocusable = (): HTMLElement[] => dialog
+      ? Array.from(dialog.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(el => !el.hasAttribute('disabled'))
+      : [];
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        handleClose();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = getFocusable();
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+        closeTimerRef.current = null;
+      }
+      previous?.focus?.();
+    };
+  // handleClose is intentionally omitted: it only closes with latest state setters.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   return (
     <div style={{
@@ -88,7 +138,13 @@ export function DreamBriefingModal({ briefing, onClose }: BriefingModalProps) {
       opacity: visible ? 1 : 0,
       transition: 'opacity 0.3s ease',
     }}>
-      <div style={{
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        style={{
         background: 'linear-gradient(145deg, #0a0a0a, #0d0d12)',
         border: '1px solid rgba(0,191,255,0.18)',
         borderRadius: '28px',
@@ -107,7 +163,7 @@ export function DreamBriefingModal({ briefing, onClose }: BriefingModalProps) {
           <div style={{ fontSize: '11px', color: '#00bfff', fontWeight: 700, letterSpacing: '0.12em', textTransform: 'uppercase', marginBottom: '6px', fontFamily: "'Montserrat', sans-serif" }}>
             DREAM MODE COMPLETE
           </div>
-          <div style={{ fontSize: '20px', fontWeight: 800, color: '#F1F5F9' }}>
+          <div id={titleId} style={{ fontSize: '20px', fontWeight: 800, color: '#F1F5F9' }}>
             Your Morning Briefing
           </div>
           <div style={{ fontSize: '11px', color: '#334155', marginTop: '4px' }}>

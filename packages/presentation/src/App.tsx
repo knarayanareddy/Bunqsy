@@ -779,7 +779,7 @@ function SlideDreamMode({ active }: { active: boolean }) {
           </button>
           {state === 'running' && (
             <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 8, width: '100%' }}>
-              {['Loading 7-day transactions…', 'Updating pattern confidence scores…', 'Generating DNA card with Claude…', 'Producing 3 actionable suggestions…'].map((s, i) => (
+              {['Loading 7-day transactions…', 'Updating pattern confidence scores…', 'Generating DNA card with Claude…', 'Producing 3 actionable suggestions…'].map((s) => (
                 <div key={s} style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: 'rgba(255,255,255,0.45)' }}>
                   <span style={{ width: 5, height: 5, borderRadius: '50%', background: '#6366f1', flexShrink: 0 }} />{s}
                 </div>

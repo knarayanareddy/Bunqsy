@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../../lib/api.js';
 import type { ReviewItem, TaxCategory } from '@bunqsy/shared';
 import { TaxCategorySchema } from '@bunqsy/shared';
 
@@ -23,7 +24,7 @@ export function ReviewQueue(): React.JSX.Element {
 
   const fetchQueue = useCallback(async () => {
     try {
-      const res  = await fetch('/api/bookkeeping/review-queue');
+      const res  = await apiFetch('/api/bookkeeping/review-queue');
       if (!res.ok) return;
       const data = await res.json() as { items: ReviewItem[] };
       setItems(data.items);
@@ -38,7 +39,7 @@ export function ReviewQueue(): React.JSX.Element {
     try {
       const body: Record<string, string> = {};
       if (overrides[entryId]) body['categoryOverride'] = overrides[entryId];
-      await fetch(`/api/bookkeeping/review-queue/${entryId}/approve`, {
+      await apiFetch(`/api/bookkeeping/review-queue/${entryId}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
@@ -49,7 +50,7 @@ export function ReviewQueue(): React.JSX.Element {
   }
 
   async function bulkApprove(): Promise<void> {
-    await fetch('/api/bookkeeping/review-queue/bulk-approve', { method: 'POST' });
+    await apiFetch('/api/bookkeeping/review-queue/bulk-approve', { method: 'POST' });
     setItems([]);
   }
 

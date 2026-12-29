@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { apiFetch } from '../../lib/api.js';
 import type { VatPeriod } from '@bunqsy/shared';
 
 function statusBadge(status: VatPeriod['status']): React.JSX.Element {
@@ -25,7 +26,7 @@ export function VatTracker(): React.JSX.Element {
 
   const fetchPeriods = useCallback(async () => {
     try {
-      const res = await fetch('/api/bookkeeping/vat');
+      const res = await apiFetch('/api/bookkeeping/vat');
       if (res.ok) {
         const data = await res.json() as { periods: VatPeriod[] };
         setPeriods(data.periods);
@@ -40,7 +41,7 @@ export function VatTracker(): React.JSX.Element {
     const key = `${period.year}-${period.quarter}`;
     setFiling(p => ({ ...p, [key]: true }));
     try {
-      await fetch(`/api/bookkeeping/vat/${period.quarter}/file`, {
+      await apiFetch(`/api/bookkeeping/vat/${period.quarter}/file`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ year: period.year }),

@@ -28,7 +28,12 @@ function HoldButton({ label, color, bgColor, onComplete }: {
   const startRef = useRef<number>(0);
   const HOLD_DURATION = 2000;
 
+  useEffect(() => () => {
+    if (intervalRef.current !== null) clearInterval(intervalRef.current);
+  }, []);
+
   const startHold = () => {
+    if (intervalRef.current !== null) return;
     setHolding(true);
     startRef.current = Date.now();
     intervalRef.current = window.setInterval(() => {
@@ -37,6 +42,7 @@ function HoldButton({ label, color, bgColor, onComplete }: {
       setProgress(pct);
       if (pct >= 100) {
         if (intervalRef.current !== null) clearInterval(intervalRef.current);
+        intervalRef.current = null;
         setHolding(false);
         setProgress(0);
         onComplete();
@@ -46,17 +52,32 @@ function HoldButton({ label, color, bgColor, onComplete }: {
 
   const stopHold = () => {
     if (intervalRef.current !== null) clearInterval(intervalRef.current);
+    intervalRef.current = null;
     setHolding(false);
     setProgress(0);
   };
 
   return (
     <button
+      type="button"
       onMouseDown={startHold}
       onMouseUp={stopHold}
       onMouseLeave={stopHold}
       onTouchStart={startHold}
       onTouchEnd={stopHold}
+      onBlur={stopHold}
+      onKeyDown={(e) => {
+        if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+          e.preventDefault();
+          startHold();
+        }
+      }}
+      onKeyUp={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          stopHold();
+        }
+      }}
       style={{
         flex: 1,
         position: 'relative',
@@ -92,9 +113,53 @@ function HoldButton({ label, color, bgColor, onComplete }: {
 
 export function FraudBlock({ onAllow, onBlock, title, narration }: Props) {
   const [visible, setVisible] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onBlockRef = useRef(onBlock);
+  const titleId = 'fraud-block-title';
+
+  useEffect(() => {
+    onBlockRef.current = onBlock;
+  }, [onBlock]);
 
   useEffect(() => {
     requestAnimationFrame(() => setVisible(true));
+  }, []);
+
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    const dialog = dialogRef.current;
+    dialog?.focus();
+    const getFocusable = (): HTMLElement[] => dialog
+      ? Array.from(dialog.querySelectorAll<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(el => !el.hasAttribute('disabled'))
+      : [];
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onBlockRef.current();
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusable = getFocusable();
+        if (focusable.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      previous?.focus?.();
+    };
   }, []);
 
   return (
@@ -111,7 +176,14 @@ export function FraudBlock({ onAllow, onBlock, title, narration }: Props) {
       opacity: visible ? 1 : 0,
       transition: 'opacity 0.3s ease',
     }}>
-      <div className="glass" style={{
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        className="glass"
+        style={{
         border: '1px solid rgba(255,71,87,0.4)',
         padding: '36px',
         maxWidth: '520px',
@@ -129,7 +201,7 @@ export function FraudBlock({ onAllow, onBlock, title, narration }: Props) {
             marginBottom: '12px',
             animation: 'shake 0.5s ease',
           }}>⚠️</div>
-          <div style={{ fontSize: '20px', fontWeight: 800, color: '#FF4757', marginBottom: '6px' }}>
+          <div id={titleId} style={{ fontSize: '20px', fontWeight: 800, color: '#FF4757', marginBottom: '6px' }}>
             {title || 'Suspicious Transaction Detected'}
           </div>
           <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>

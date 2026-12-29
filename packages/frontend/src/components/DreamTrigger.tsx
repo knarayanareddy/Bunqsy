@@ -1,4 +1,5 @@
 import { useState, useEffect } from 'react';
+import { apiFetch } from '../lib/api.js';
 import type { DreamBriefingPayload } from '@bunqsy/shared';
 
 type TriggerState = 'idle' | 'running' | 'complete';
@@ -26,7 +27,7 @@ export function DreamTrigger({ dreamBriefing, onOpenBriefing }: Props): React.JS
     setState('running');
 
     try {
-      const res = await fetch('/api/dream/trigger', { method: 'POST' });
+      const res = await apiFetch('/api/dream/trigger', { method: 'POST' });
       const data = await res.json() as unknown;
 
       if (!res.ok && res.status !== 409) {
