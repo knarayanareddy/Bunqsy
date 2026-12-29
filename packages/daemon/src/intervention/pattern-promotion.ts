@@ -33,8 +33,8 @@ const PatternProposalSchema = z.discriminatedUnion('isPattern', [
     isPattern:            z.literal(true),
     name:                 z.string().min(1).max(80),
     description:          z.string().min(1).max(300),
-    triggerConditions:    z.record(z.unknown()),
-    interventionTemplate: z.record(z.unknown()),
+    triggerConditions:    z.record(z.string(), z.unknown()),
+    interventionTemplate: z.record(z.string(), z.unknown()),
   }),
   z.object({ isPattern: z.literal(false) }),
 ]);

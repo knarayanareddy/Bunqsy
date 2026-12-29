@@ -50,7 +50,7 @@ const ExecutionStepSchema = z.object({
   id: z.string(),
   type: z.enum(['PAYMENT', 'DRAFT_PAYMENT', 'SAVINGS_TRANSFER', 'CANCEL_DRAFT']),
   description: z.string(),
-  payload: z.record(z.unknown()),
+  payload: z.record(z.string(), z.unknown()),
 });
 
 const PlannerOutputSchema = z.object({
