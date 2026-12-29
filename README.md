@@ -361,7 +361,7 @@ npm run build
 npm run check
 ```
 
-GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests with SHA-pinned actions and runs `npm ci`, typecheck, tests, and build. Dependabot checks npm and GitHub Actions weekly. A full `npm audit` still flags dependency advisories that require major-version upgrades; use `npm run audit` to review them before upgrading majors.
+GitHub Actions (`.github/workflows/ci.yml`) runs on pushes and pull requests with SHA-pinned actions and runs `npm ci`, typecheck, tests, and build. Dependabot checks npm and GitHub Actions weekly. `npm audit` currently reports zero vulnerabilities; run `npm run audit` after dependency changes to keep it that way.
 
 ---
 

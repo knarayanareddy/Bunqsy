@@ -49,8 +49,8 @@ const PatternUpdateSchema = z.object({
 const NewPatternSchema = z.object({
   name:                 z.string(),
   description:          z.string(),
-  triggerConditions:    z.record(z.unknown()),
-  interventionTemplate: z.record(z.unknown()),
+  triggerConditions:    z.record(z.string(), z.unknown()),
+  interventionTemplate: z.record(z.string(), z.unknown()),
   confidence:           z.number().min(0).max(1).default(0.5),
 });
 
